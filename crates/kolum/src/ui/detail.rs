@@ -140,18 +140,18 @@ impl DetailView {
     }
 
     /// Lands the jump asked for on the matches: the row each starts on in
-    /// the scrolled text, or none for those always on screen (the header,
-    /// the fields beside the text). A step counts from the match the view
-    /// is on, or from the top of the view when it was scrolled off it.
-    fn land(&mut self, rows: &[Option<u16>]) {
+    /// the scrolled text, in order, those always on screen (the header, the
+    /// fields beside the text) at the top. A step counts from the match the
+    /// view is on, or from the top of the view when it was scrolled off it.
+    fn land(&mut self, rows: &[u16]) {
         let (scroll, page) = (u32::from(self.scroll), u32::from(self.page.get()));
         let s = &mut self.search;
         s.count = rows.len();
         s.at = s.at.min(rows.len().saturating_sub(1));
         let Some(jump) = s.jump.take().filter(|_| !rows.is_empty()) else { return };
-        let below = |r: &Option<u16>| r.is_some_and(|r| u32::from(r) >= scroll);
-        let above = rows.iter().filter(|r| r.is_some_and(|r| u32::from(r) < scroll)).count();
-        let on_screen = rows[s.at].is_none_or(|r| (scroll..scroll + page).contains(&r.into()));
+        let below = |&r: &u16| u32::from(r) >= scroll;
+        let above = rows.iter().filter(|&&r| u32::from(r) < scroll).count();
+        let on_screen = (scroll..scroll + page).contains(&rows[s.at].into());
         let from = match () {
             _ if jump.below => rows.iter().position(below).unwrap_or_default() as i64,
             _ if on_screen => s.at as i64,
@@ -160,10 +160,9 @@ impl DetailView {
             _ => above as i64,
         };
         s.at = (from + jump.by).rem_euclid(rows.len() as i64) as usize;
-        if let Some(row) = rows[s.at] {
-            self.scroll = 0;
-            self.scroll_by(i64::from(row));
-        }
+        let row = rows[s.at];
+        self.scroll = 0;
+        self.scroll_by(i64::from(row));
     }
 
     pub fn issue(&self) -> &Issue {
@@ -259,8 +258,9 @@ impl DetailView {
         let paragraph = Paragraph::new(content).wrap(Wrap { trim: false });
         self.page.set(text.height);
         self.length.set(length.unwrap_or_else(|| paragraph.line_count(text.width) as u16));
-        let fixed = |rows: Vec<u16>| rows.into_iter().map(|_| None);
-        let rows = fixed(head_rows).chain(rows.into_iter().map(Some)).chain(fixed(side_rows));
+        // The header and the fields beside the text stand at the top.
+        let top = |rows: Vec<u16>| rows.into_iter().map(|_| 0);
+        let rows = top(head_rows).chain(top(side_rows)).chain(rows);
         self.land(&rows.collect::<Vec<_>>());
         frame.render_widget(paragraph.scroll((self.scroll, 0)), text);
     }

@@ -236,6 +236,23 @@ async fn a_match_keeps_its_dark_text_over_a_transparent_background() {
     assert_eq!(screen[(x + 5, y)].fg, ratatui::style::Color::Rgb(1, 2, 3));
 }
 
+/// The header and the fields beside the text stand at the top of the
+/// view: `n` past the last match of the text wraps to them, and scrolls
+/// back up, as vim's `wrapscan`.
+#[tokio::test]
+async fn n_past_the_last_match_wraps_to_the_first_and_scrolls_up_to_it() {
+    let mut app = loaded().await;
+    open_read(&mut app).await;
+    press(&mut app, "/ana<CR>N");
+    let screen = drawn(&mut app, 150, 20);
+    assert!(find(&screen, "5/5").is_some(), "N from the first is the last");
+    assert!(find(&screen, "Only caution").is_some(), "in the last comment");
+    press(&mut app, "n");
+    let screen = drawn(&mut app, 150, 20);
+    assert!(find(&screen, "1/5").is_some(), "the first, in the header");
+    assert!(find(&screen, "After the SSO redirect").is_some(), "back at the top");
+}
+
 /// The screen but its status line, which says what was done.
 fn view(app: &mut App) -> Vec<String> {
     let mut rows: Vec<String> = screen(app, 150, 20).lines().map(String::from).collect();
