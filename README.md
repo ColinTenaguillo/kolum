@@ -171,7 +171,7 @@ The defaults follow vim. Counts work on motions (`3j`, `5G`), sequences wait
 | `Enter` `gd` | Open the issue |
 | `gp` | Open its parent (the epic) |
 | `gl` | In an issue: open one of its linked or child issues |
-| `Ctrl-o` · `Ctrl-i` | Back to the issue left or closed before, where you left it · forward again (`Ctrl-i` is the key `Tab` sends) |
+| `Ctrl-o` · `Ctrl-i` | Back to the view left before, as you left it: an issue at its scroll and tab, or a board with its filter and highlighted card · forward again (`Ctrl-i` is the key `Tab` sends) |
 | `gt` `gT` | In an issue: next or previous activity tab (comments, history, all) |
 | `s` · `ze` | Cycle swimlanes · hide or show empty columns; both remembered |
 | `r` | Reload the board from the provider |

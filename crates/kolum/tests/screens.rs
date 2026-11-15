@@ -286,9 +286,9 @@ fn view(app: &mut App) -> Vec<String> {
 }
 
 /// `<C-o>` reopens the issues left or closed, each where it was left;
-/// `<C-i>` comes forward again, and switches no tab.
+/// `<C-i>` comes forward again, back to the board, and switches no tab.
 #[tokio::test]
-async fn ctrl_o_walks_back_through_the_issues_left_and_ctrl_i_forward() {
+async fn ctrl_o_walks_back_through_the_views_left_and_ctrl_i_forward() {
     let mut app = loaded().await;
     open_read(&mut app).await;
     press(&mut app, "5jgt");
@@ -298,6 +298,7 @@ async fn ctrl_o_walks_back_through_the_issues_left_and_ctrl_i_forward() {
     press(&mut app, "2j");
     let b = view(&mut app);
     press(&mut app, "<Esc>");
+    let board = view(&mut app);
     assert_eq!(app.open_issue(), None);
     press(&mut app, "<C-o>");
     detail_of(&mut app, "ACME-1").await;
@@ -307,14 +308,74 @@ async fn ctrl_o_walks_back_through_the_issues_left_and_ctrl_i_forward() {
     detail_of(&mut app, "ACME-5").await;
     assert_eq!(view(&mut app), a, "the one it was opened from, on its tab");
     press(&mut app, "<C-o>");
-    assert_eq!(view(&mut app), a, "nothing older");
+    assert_eq!(view(&mut app), a, "nothing older: the board is kept where it was last left");
     press(&mut app, "<C-i>");
     detail_of(&mut app, "ACME-1").await;
     assert_eq!(view(&mut app), b);
     press(&mut app, "<C-i>");
-    assert_eq!(view(&mut app), b, "nothing newer, and no tab switched");
+    assert_eq!(view(&mut app), board, "the board, as it was left");
+    press(&mut app, "<C-i>");
+    assert_eq!(view(&mut app), board, "nothing newer, and no tab switched");
     press(&mut app, "<C-o><Esc><C-i>");
     assert_eq!(app.open_issue(), None, "leaving after going back drops the way forward");
+}
+
+/// Board 1 as the fake has it, under another id.
+async fn board_seven(app: &mut App, request: u64) {
+    let mut snapshot = load_board(&FakeProvider::new(), None).await.unwrap();
+    snapshot.board.id = kolum_domain::BoardId::new("7");
+    app.on_event(Event::BoardLoaded { snapshot, fresh: true, request });
+}
+
+/// Going board, issue, another board, issue, `<C-o>` stops on each
+/// board as it was left, filter and highlighted card; the board that is
+/// not the one shown is asked for again, its card highlighted when it
+/// arrives.
+#[tokio::test]
+async fn ctrl_o_goes_back_to_each_board_as_it_was_left() {
+    let mut app = loaded().await;
+    press(&mut app, "/billing<CR>l");
+    let card = selected(&app).to_string();
+    press(&mut app, "<CR>:board 7<CR>");
+    board_seven(&mut app, 2).await;
+    assert_eq!(app.open_issue(), None, ":board leaves the issue");
+    assert!(screen(&mut app, 150, 40).contains("/billing"), "the filter goes on");
+    press(&mut app, "<Esc>");
+    press(&mut app, "l<CR>");
+    let opened = app.open_issue().unwrap().clone();
+    press(&mut app, "<C-o>");
+    assert_eq!(app.open_issue(), None, "board 7");
+    assert!(!screen(&mut app, 150, 40).contains("/billing"), "its filter, cleared there");
+    press(&mut app, "<C-o>");
+    assert_eq!(app.open_issue().map(IssueKey::as_str), Some(card.as_str()));
+    app.take_effects();
+    press(&mut app, "<C-o>");
+    assert_eq!(app.open_issue(), None);
+    let one = Effect::Send(Command::LoadBoard(Some(kolum_domain::BoardId::new("1")), 3));
+    assert!(app.take_effects().contains(&one), "board 1 asked for again");
+    assert!(screen(&mut app, 150, 40).contains("/billing"), "its filter");
+    let snapshot = load_board(&FakeProvider::new(), None).await.unwrap();
+    app.on_event(Event::BoardLoaded { snapshot, fresh: true, request: 3 });
+    assert_eq!(selected(&app), card, "its card, once it arrived");
+    press(&mut app, "<C-i><C-i><C-i>");
+    assert_eq!(app.open_issue(), Some(&opened), "and forward again");
+}
+
+/// A card waiting on its board is forgotten once another board is
+/// asked for: that board opened later keeps the card on screen.
+#[tokio::test]
+async fn a_card_waiting_on_its_board_is_forgotten_when_another_is_asked_for() {
+    let mut app = loaded().await;
+    press(&mut app, "l:board 7<CR>");
+    board_seven(&mut app, 2).await;
+    press(&mut app, "h");
+    let card = selected(&app).to_string();
+    press(&mut app, "<C-o>:board 7<CR>");
+    board_seven(&mut app, 4).await;
+    press(&mut app, ":board 1<CR>");
+    let snapshot = load_board(&FakeProvider::new(), None).await.unwrap();
+    app.on_event(Event::BoardLoaded { snapshot, fresh: true, request: 5 });
+    assert_eq!(selected(&app), card);
 }
 
 /// The board, the provider's, without `key`.
@@ -333,7 +394,8 @@ async fn ctrl_o_again_while_a_step_opens_keeps_that_step() {
     let mut app = loaded().await;
     press(&mut app, "<CR><Esc>j<CR><Esc>");
     let gone = off_the_board(&mut app, "ACME-16").await;
-    press(&mut app, "j<CR><C-o><C-o>");
+    // The board, the issue that opens, the one before it.
+    press(&mut app, "j<CR><C-o><C-o><C-o>");
     assert_eq!(app.open_issue().map(IssueKey::as_str), Some("ACME-9"));
     app.take_effects();
     press(&mut app, "<C-i>");

@@ -359,8 +359,11 @@ pub struct App {
     /// through the issues left asked for it: it opens when it has been
     /// read, and one such step that cannot be read gives way to the next.
     opening: Option<(jumps::Spot, Option<bool>)>,
-    /// The issues left, for `<C-o>` and `<C-i>`.
+    /// The views left, for `<C-o>` and `<C-i>`.
     jumps: jumps::Jumps,
+    /// The card a step back to another board left highlighted: it is
+    /// highlighted again once that board arrives.
+    card_after: Option<(kolum_domain::BoardId, IssueKey)>,
     images: Option<ratatui_image::picker::Picker>,
     /// Avatars by URL: asked for, drawn, or not to be had.
     avatars: std::collections::HashMap<String, Avatar>,
@@ -456,6 +459,7 @@ impl App {
             writable: settings.writable,
             opening: None,
             jumps: Default::default(),
+            card_after: None,
             images: settings.images,
             avatars: std::collections::HashMap::new(),
             issue_at: settings.issue_at,
@@ -479,6 +483,7 @@ impl App {
     }
 
     fn load_board(&mut self, id: kolum_domain::BoardId) {
+        self.card_after = None;
         self.board_asked = Some(id.clone());
         self.ask_board(|n| Command::LoadBoard(Some(id), n));
     }
@@ -816,8 +821,12 @@ impl App {
         {
             kolum_app::refresh(&mut d.latest, copy);
         }
+        let id = snapshot.board.id.clone();
         self.latest = Some(snapshot);
         self.show();
+        if let Some((_, key)) = self.card_after.take_if(|(after, _)| *after == id) {
+            self.board.select(&key);
+        }
         // The first board asked for after it says whether the new issue is
         // on the board; a cached one, older than any, says nothing.
         if let Some((key, _)) = self.created.take_if(|(_, asked)| fresh && request > *asked)
@@ -2054,43 +2063,81 @@ impl App {
         frame.render_widget(line, Rect { y: inner.y + inner.height / 2, height: 1, ..inner });
     }
 
-    /// The open issue, where it is: to come back to it. One a step is
-    /// still opening is where that step is.
-    fn here(&self) -> Option<jumps::Spot> {
+    /// The view on screen, as it is: to come back to it. An issue a step
+    /// is still opening is where that step is.
+    fn here(&self) -> jumps::View {
         if let Some((spot, Some(_))) = &self.opening {
-            return Some(spot.clone());
+            return jumps::View::Issue(spot.clone());
         }
-        let d = self.detail.as_ref()?;
-        Some(jumps::Spot { key: d.issue().key.clone(), scroll: d.scroll, tab: d.tab })
+        match &self.detail {
+            Some(d) => jumps::View::Issue(jumps::Spot {
+                key: d.issue().key.clone(),
+                scroll: d.scroll,
+                tab: d.tab,
+            }),
+            None => jumps::View::Board(jumps::BoardSpot {
+                id: self.latest.as_ref().map(|s| s.board.id.clone()),
+                filter: self.board.filter().to_string(),
+                card: self.selected_issue().cloned(),
+            }),
+        }
     }
 
-    /// The open issue is left: a step back to it.
-    fn leave_detail(&mut self) {
-        if let Some(spot) = self.here() {
-            self.jumps.leave(spot);
-        }
+    /// The board asked for last, or else the one shown: the one a step
+    /// to a board compares with, to know whether to ask for it.
+    fn board_id(&self) -> Option<&kolum_domain::BoardId> {
+        self.board_asked.as_ref().or(self.latest.as_ref().map(|s| &s.board.id))
+    }
+
+    /// The view on screen is left: a step back to it.
+    fn leave(&mut self) {
+        self.jumps.leave(self.here());
     }
 
     fn close_detail(&mut self) {
-        self.leave_detail();
+        self.leave();
         self.detail = None;
     }
 
-    /// `<C-o>` and `<C-i>`: the issue left `n` steps before the open one,
-    /// or after.
+    /// `<C-o>` and `<C-i>`: the view left `n` steps before the one on
+    /// screen, or after.
     fn jump(&mut self, back: bool, n: u32) {
         let here = self.here();
-        let spot = if back { self.jumps.back(here, n) } else { self.jumps.forward(here, n) };
-        let Some(spot) = spot else {
-            let none = if back { "No issue left before" } else { "No issue left after" };
-            return self.say(none, Level::Info);
-        };
-        self.go_to(spot, Some(back));
+        let view = if back { self.jumps.back(here, n) } else { self.jumps.forward(here, n) };
+        match view {
+            Some(jumps::View::Issue(spot)) => self.go_to(spot, Some(back)),
+            Some(jumps::View::Board(spot)) => self.board_at(spot),
+            None if back => self.say("Nothing left before", Level::Info),
+            None => self.say("Nothing left after", Level::Info),
+        }
     }
 
-    /// An issue opened afresh, the open one left for it.
+    /// The board as it was left: that board, filtered, on that card. One
+    /// that is not the board shown is asked for, and its card highlighted
+    /// when it arrives.
+    fn board_at(&mut self, spot: jumps::BoardSpot) {
+        self.detail = None;
+        if let Some((step, _)) = self.opening.take() {
+            self.said_done(&opening(&step.key));
+        }
+        if spot.filter != self.board.filter() {
+            self.board.set_filter(spot.filter);
+            self.board.clamp();
+            self.save_filter();
+        }
+        match (spot.id, spot.card) {
+            (Some(id), card) if self.board_id() != Some(&id) => {
+                self.load_board(id.clone());
+                self.card_after = card.map(|card| (id, card));
+            }
+            (_, Some(card)) => self.board.select(&card),
+            (_, None) => {}
+        }
+    }
+
+    /// An issue opened afresh, the view on screen left for it.
     fn open_detail(&mut self, key: IssueKey) {
-        self.leave_detail();
+        self.leave();
         self.go_to(jumps::Spot::top(key), None);
     }
 
@@ -2415,7 +2462,7 @@ impl App {
     fn board_line(&mut self, arg: &str) {
         match arg {
             "" => self.dispatch(Action::PickerBoards, None),
-            id => self.load_board(kolum_domain::BoardId::new(id)),
+            id => self.switch_board(kolum_domain::BoardId::new(id)),
         }
     }
 
