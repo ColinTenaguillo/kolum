@@ -277,7 +277,7 @@ label_palette = ["#7e9cd8", "#98bb6c", "#957fb8"]
 
 A theme file in `~/.config/kolum/themes/<name>.toml` names a `base` theme and
 the tokens it changes, the same way. The tokens are
-`bg fg muted accent border border_focus selection match_highlight`,
+`bg fg muted accent border border_focus selection match_highlight match_current`,
 `status.{todo,doing,done}`, `priority.{highest,high,medium,low,lowest}`,
 `type.{bug,story,task,epic,subtask}`, `error warn ok`, `badge_fg`,
 `mode.{command,visual}` and `label_palette`. `bg = "reset"` leaves the

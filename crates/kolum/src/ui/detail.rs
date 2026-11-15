@@ -219,15 +219,9 @@ impl DetailView {
         me: Option<&UserId>,
         pictures: Pictures,
     ) {
-        let lit = Style::new().bg(theme.match_highlight).fg(theme.badge_fg);
-        let query = self.search.query.clone();
-        let found = |lines, width| found(lines, &query, lit, width);
         let issue = &self.issue;
         let [head, body] =
             Layout::vertical([Constraint::Length(HEADER_ROWS), Constraint::Min(0)]).areas(area);
-        let (header, head_rows, _) = found(header(issue, theme, head.width), head.width);
-        frame.render_widget(Paragraph::new(header), head);
-
         let side = body.width >= SIDE_BY_SIDE_MIN_WIDTH;
         let [left, right] = if side {
             Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)]).areas(body)
@@ -239,29 +233,44 @@ impl DetailView {
         let sections = body_sections(issue, shown.sections, shown.layout);
         let mut content = self.content(theme, left.width.saturating_sub(2), &sections);
         let names = field_names(issue, shown.fields, shown.layout);
-        let field_lines = field_lines(issue, &names, theme, me);
-        let mut side_rows = vec![];
-        if side {
+        let mut fields = field_lines(issue, &names, theme, me);
+        let header = header(issue, theme, head.width);
+        let right = if side {
             let right = self.draw_avatar(frame, right, theme, pictures.avatar);
-            let right = self.draw_shot(frame, right, theme, pictures.shot);
-            let block =
-                Block::new().borders(Borders::LEFT).border_style(Style::new().fg(theme.border));
-            let (field_lines, rows, _) = found(field_lines, right.width);
-            side_rows = rows;
-            let fields = Paragraph::new(field_lines).block(block).wrap(Wrap { trim: false });
-            frame.render_widget(fields, right);
+            self.draw_shot(frame, right, theme, pictures.shot)
         } else {
             content.push(Line::default());
-            content.extend(field_lines);
-        }
-        let (content, rows, length) = found(content, text.width);
-        let paragraph = Paragraph::new(content).wrap(Wrap { trim: false });
+            content.append(&mut fields);
+            right
+        };
+        // The matches in order: the header and the fields beside the text,
+        // which stand at the top of the view, then the text.
+        let query = &self.search.query;
+        let [header, fields, content] =
+            [(header, None), (fields, None), (content, Some(text.width))]
+                .map(|(lines, width)| found(lines, query, width));
+        let top = header.rows.len() + fields.rows.len();
+        let rows: Vec<u16> =
+            [&header, &fields, &content].into_iter().flat_map(|f| f.rows.iter().copied()).collect();
         self.page.set(text.height);
+        // Without a query nothing lands: the paragraph counts its rows below.
+        let length = content.length;
+        self.length.set(length.unwrap_or(self.length.get()));
+        self.land(&rows);
+
+        let styles = |bg| Style::new().bg(bg).fg(theme.badge_fg);
+        let lit = (styles(theme.match_highlight), styles(theme.match_current));
+        let at = |skipped: usize| self.search.at.checked_sub(skipped);
+        let skipped = header.rows.len();
+        frame.render_widget(Paragraph::new(header.lit(lit, at(0))), head);
+        if side {
+            let block =
+                Block::new().borders(Borders::LEFT).border_style(Style::new().fg(theme.border));
+            let fields = Paragraph::new(fields.lit(lit, at(skipped))).block(block);
+            frame.render_widget(fields.wrap(Wrap { trim: false }), right);
+        }
+        let paragraph = Paragraph::new(content.lit(lit, at(top))).wrap(Wrap { trim: false });
         self.length.set(length.unwrap_or_else(|| paragraph.line_count(text.width) as u16));
-        // The header and the fields beside the text stand at the top.
-        let top = |rows: Vec<u16>| rows.into_iter().map(|_| 0);
-        let rows = top(head_rows).chain(top(side_rows)).chain(rows);
-        self.land(&rows.collect::<Vec<_>>());
         frame.render_widget(paragraph.scroll((self.scroll, 0)), text);
     }
 
@@ -386,24 +395,45 @@ impl DetailView {
     }
 }
 
-/// The lines with each match of `query` lit, the row each match starts
-/// on once they are wrapped to `width`, and how many rows they take; no
-/// rows without a query.
-fn found(
+/// Lines and where `query` occurs in them.
+struct Found {
     lines: Vec<Line<'static>>,
-    query: &str,
-    lit: Style,
-    width: u16,
-) -> (Vec<Line<'static>>, Vec<u16>, Option<u16>) {
-    if query.is_empty() {
-        return (lines, vec![], None);
+    /// Each line's matches, as byte ranges of its text.
+    ranges: Vec<Vec<std::ops::Range<usize>>>,
+    /// The row each match starts on, once the lines are wrapped.
+    rows: Vec<u16>,
+    /// How many rows the wrapped lines take; none without a query, as
+    /// the paragraph drawn counts them then.
+    length: Option<u16>,
+}
+
+impl Found {
+    /// The lines with every match in the first style, and the `at`th of
+    /// them, the one the view is on, in the second.
+    fn lit(self, (all, current): (Style, Style), mut at: Option<usize>) -> Vec<Line<'static>> {
+        let lines = self.lines.into_iter().zip(self.ranges);
+        lines
+            .map(|(line, ranges)| {
+                let here = at.and_then(|a| ranges.get(a)).map(std::slice::from_ref);
+                at = at.and_then(|a| a.checked_sub(ranges.len()));
+                search::mark(search::mark(line, &ranges, all), here.unwrap_or_default(), current)
+            })
+            .collect()
     }
-    let rows_of = |line: Line<'static>| {
-        Paragraph::new(line).wrap(Wrap { trim: false }).line_count(width) as u16
-    };
-    let mut rows = vec![];
-    let mut row: u16 = 0;
-    let mut out = vec![];
+}
+
+/// The matches of `query` in the lines, and the rows they start on once
+/// wrapped to `width`; lines that do not scroll, without one, have them
+/// all on the top row.
+fn found(lines: Vec<Line<'static>>, query: &str, width: Option<u16>) -> Found {
+    let wrapped =
+        |line: Line<'static>, w| Paragraph::new(line).wrap(Wrap { trim: false }).line_count(w);
+    let rows_of = |line, w| u16::try_from(wrapped(line, w)).unwrap_or(u16::MAX);
+    if query.is_empty() {
+        let ranges = vec![vec![]; lines.len()];
+        return Found { lines, ranges, rows: vec![], length: None };
+    }
+    let mut found = Found { lines: vec![], ranges: vec![], rows: vec![], length: Some(0) };
     for line in lines {
         // The spans as they hold it: `Line`'s `Display` drops newlines,
         // and `mark` cuts the spans by their own bytes.
@@ -411,14 +441,18 @@ fn found(
         let ranges = search::find(&text, query);
         // Known limit: the text before a match is wrapped alone, which can
         // put the match a row off when the line breaks right there.
+        let row = found.length.unwrap_or_default();
         let start = |r: &std::ops::Range<usize>| {
-            row + rows_of(Line::raw(text[..r.start].to_string())).saturating_sub(1)
+            let before = |w| rows_of(Line::raw(text[..r.start].to_string()), w);
+            width.map_or(0, |w| row.saturating_add(before(w).saturating_sub(1)))
         };
-        rows.extend(ranges.iter().map(start));
-        row += rows_of(line.clone());
-        out.push(search::mark(line, &ranges, lit));
+        found.rows.extend(ranges.iter().map(start));
+        let rows = width.map_or(0, |w| rows_of(line.clone(), w));
+        found.length = Some(row.saturating_add(rows));
+        found.lines.push(line);
+        found.ranges.push(ranges);
     }
-    (out, rows, Some(row))
+    found
 }
 
 /// The crumbs, the title, a blank line, the status and who reported it.
@@ -1011,12 +1045,21 @@ mod tests {
     fn a_match_after_a_newline_is_lit_where_it_is() {
         let line = Line::from(vec![Span::raw("a"), Span::raw("\nÉté")]);
         let lit = Style::new().bg(ratatui::style::Color::Yellow);
-        let (lines, rows, length) = found(vec![line], "été", lit, 80);
+        let found = found(vec![line], "été", Some(80));
+        assert_eq!((&found.rows[..], found.length), (&[0][..], Some(1)));
+        let lines = found.lit((lit, lit), None);
         let spans: Vec<(&str, Style)> =
             lines[0].spans.iter().map(|s| (s.content.as_ref(), s.style)).collect();
         assert_eq!(spans, [("a", Style::new()), ("\n", Style::new()), ("Été", lit)]);
-        assert_eq!((rows, length), (vec![0], Some(1)));
-        assert_eq!(found(vec![Line::raw("x")], "x", lit, 0).1, [0], "no room, no underflow");
+        assert_eq!(
+            super::found(vec![Line::raw("x")], "x", Some(0)).rows,
+            [0],
+            "no room, no underflow"
+        );
+        let still = super::found(vec![Line::raw("a"), Line::raw("x x")], "x", None);
+        assert_eq!((still.rows, still.length), (vec![0, 0], Some(0)), "lines that do not scroll");
+        let none = super::found(vec![Line::raw("a")], "", Some(80));
+        assert_eq!((none.ranges, none.length), (vec![vec![]], None), "no query, no search");
     }
 
     #[test]

@@ -191,7 +191,7 @@ async fn slash_in_an_issue_finds_its_text_and_n_steps_through_the_matches() {
     press(&mut app, "/ttl");
     let screen = drawn(&mut app, 150, 20);
     let (x, y) = find(&screen, description).expect("scrolled to the first match");
-    let lit = app.theme().match_highlight;
+    let lit = app.theme().match_current;
     assert_eq!(screen[(x + 5, y)].bg, lit, "TTL highlighted, smartcase");
     assert_ne!(screen[(x, y)].bg, lit);
     assert!(find(&screen, "1/2").is_some(), "the count");
@@ -234,6 +234,31 @@ async fn a_match_keeps_its_dark_text_over_a_transparent_background() {
     let screen = drawn(&mut app, 150, 20);
     let (x, y) = find(&screen, "30 s TTL").unwrap();
     assert_eq!(screen[(x + 5, y)].fg, ratatui::style::Color::Rgb(1, 2, 3));
+}
+
+/// The match `n` landed on stands out from the others, as vim's
+/// `CurSearch`, with the same dark text over a transparent background.
+#[tokio::test]
+async fn the_current_match_has_its_own_colour() {
+    let mut settings = settings();
+    settings.theme_overrides =
+        toml::from_str("bg = \"reset\"\nbadge_fg = \"#010203\"\nmatch_current = \"#040506\"")
+            .unwrap();
+    let mut app = loaded_with(settings).await;
+    open_read(&mut app).await;
+    let (other, current) = (app.theme().match_highlight, ratatui::style::Color::Rgb(4, 5, 6));
+    press(&mut app, "/ttl");
+    let screen = drawn(&mut app, 150, 60);
+    let (description, comment) =
+        (find(&screen, "30 s TTL").unwrap(), find(&screen, "the TTL").unwrap());
+    let cell = |(x, y): (u16, u16), dx| (screen[(x + dx, y)].bg, screen[(x + dx, y)].fg);
+    let dark = ratatui::style::Color::Rgb(1, 2, 3);
+    assert_eq!(cell(description, 5), (current, dark), "1/2");
+    assert_eq!(cell(comment, 4), (other, dark));
+    press(&mut app, "<CR>n");
+    let screen = drawn(&mut app, 150, 60);
+    let cell = |(x, y): (u16, u16), dx| screen[(x + dx, y)].bg;
+    assert_eq!((cell(description, 5), cell(comment, 4)), (other, current), "2/2");
 }
 
 /// The header and the fields beside the text stand at the top of the
