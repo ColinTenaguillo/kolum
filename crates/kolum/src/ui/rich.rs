@@ -20,14 +20,17 @@ pub fn lines(rt: &RichText, theme: &Theme, cols: u16) -> Vec<Line<'static>> {
 }
 
 /// Prefixes each line with `first` then `rest`: list bullets, quote and
-/// panel gutters.
-fn indent(
+/// panel gutters. A line wider than `cols` is wrapped first, or the
+/// screen would wrap it with no prefix on what follows.
+pub fn indent(
     lines: Vec<Line<'static>>,
     first: Span<'static>,
     rest: Span<'static>,
+    cols: usize,
 ) -> Vec<Line<'static>> {
     lines
         .into_iter()
+        .flat_map(|line| wrap_line(line, cols))
         .enumerate()
         .map(|(i, line)| {
             let mut spans = vec![if i == 0 { first.clone() } else { rest.clone() }];
@@ -35,6 +38,63 @@ fn indent(
             Line::from(spans).style(line.style)
         })
         .collect()
+}
+
+/// A styled line word-wrapped within `cols`, its spans' styles kept. A
+/// word wider than the line stays whole.
+fn wrap_line(line: Line<'static>, cols: usize) -> Vec<Line<'static>> {
+    if cols == 0 || line.width() <= cols {
+        return vec![line];
+    }
+    let mut out: Vec<Vec<Span<'static>>> = vec![];
+    for (before, word) in words(&line) {
+        let fits = |l: &Vec<Span>| {
+            [l, &before, &word].iter().flat_map(|s| s.iter()).map(Span::width).sum::<usize>()
+                <= cols
+        };
+        match out.last_mut() {
+            // The line's own indentation stays.
+            None => out.push(before.into_iter().chain(word).collect()),
+            Some(last) if fits(last) => last.extend(before.into_iter().chain(word)),
+            Some(_) => out.push(word),
+        }
+    }
+    out.into_iter().map(|spans| Line::from(spans).style(line.style)).collect()
+}
+
+/// A line's words, each with the space before it; a word may span several
+/// styles (`**two**,`).
+fn words(line: &Line<'static>) -> Vec<(Vec<Span<'static>>, Vec<Span<'static>>)> {
+    let mut words: Vec<(Vec<Span<'static>>, Vec<Span<'static>>)> = vec![];
+    let mut space: Vec<Span<'static>> = vec![];
+    for span in &line.spans {
+        for piece in pieces(&span.content) {
+            let piece = Span::styled(piece.to_string(), span.style);
+            match words.last_mut() {
+                _ if piece.content.starts_with(char::is_whitespace) => space.push(piece),
+                Some((_, word)) if space.is_empty() => word.push(piece),
+                _ => words.push((std::mem::take(&mut space), vec![piece])),
+            }
+        }
+    }
+    words
+}
+
+/// A string cut into runs of whitespace and runs of the rest.
+fn pieces(s: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let mut start = 0;
+    for (i, c) in s.char_indices().skip(1) {
+        let prev = s[..i].chars().next_back().is_some_and(char::is_whitespace);
+        if prev != c.is_whitespace() {
+            out.push(&s[start..i]);
+            start = i;
+        }
+    }
+    if start < s.len() {
+        out.push(&s[start..]);
+    }
+    out
 }
 
 fn render_block(block: &Block, theme: &Theme, cols: usize, out: &mut Vec<Line<'static>>) {
@@ -66,12 +126,13 @@ fn list(
     for (n, item) in items.iter().enumerate() {
         let bullet = if ordered { format!("{}. ", n + 1) } else { "• ".to_string() };
         let pad = " ".repeat(width(&bullet));
+        let cols = cols.saturating_sub(pad.len());
         let mut inner = vec![];
         for block in item {
-            render_block(block, theme, cols.saturating_sub(pad.len()), &mut inner);
+            render_block(block, theme, cols, &mut inner);
         }
         let bullet = Span::styled(bullet, Style::new().fg(theme.muted));
-        out.extend(indent(inner, bullet, Span::raw(pad)));
+        out.extend(indent(inner, bullet, Span::raw(pad), cols));
     }
 }
 
@@ -88,10 +149,11 @@ fn code(language: Option<&str>, text: &str, theme: &Theme, out: &mut Vec<Line<'s
 }
 
 fn quote(blocks: &[Block], theme: &Theme, cols: usize, out: &mut Vec<Line<'static>>) {
+    let cols = cols.saturating_sub(2);
     let mut inner = vec![];
-    blocks.iter().for_each(|b| render_block(b, theme, cols.saturating_sub(2), &mut inner));
+    blocks.iter().for_each(|b| render_block(b, theme, cols, &mut inner));
     let gutter = Span::styled("│ ", Style::new().fg(theme.muted));
-    let quoted = indent(inner, gutter.clone(), gutter);
+    let quoted = indent(inner, gutter.clone(), gutter, cols);
     out.extend(quoted.into_iter().map(|l| l.style(Style::new().fg(theme.muted))));
 }
 
@@ -107,8 +169,9 @@ fn callout(
     let gutter = Span::styled("▌ ", Style::new().fg(color));
     let mut inner =
         vec![Line::from(Span::styled(title, Style::new().fg(color).add_modifier(Modifier::BOLD)))];
-    blocks.iter().for_each(|b| render_block(b, theme, cols.saturating_sub(2), &mut inner));
-    out.extend(indent(inner, gutter.clone(), gutter));
+    let cols = cols.saturating_sub(2);
+    blocks.iter().for_each(|b| render_block(b, theme, cols, &mut inner));
+    out.extend(indent(inner, gutter.clone(), gutter, cols));
 }
 
 fn heading_style(level: u8, theme: &Theme) -> Style {
@@ -298,6 +361,16 @@ mod tests {
         assert_eq!(fit_widths(&[30, 30], 1), [1, 1], "one cell at least");
         assert_eq!(fit_widths(&[10, 10], 20), [10, 10], "exactly the room");
         assert_eq!(fit_widths(&[15, 30], 31), [15, 16], "a share's width keeps its own");
+    }
+
+    /// The screen wraps what is too long for it; under a gutter or a bullet
+    /// the text wraps first, so each of its lines keeps the gutter.
+    #[test]
+    fn a_long_quote_or_list_item_keeps_its_gutter_on_every_line() {
+        let theme = Theme::builtin("dark").unwrap();
+        let rt = RichText::from_markdown("> one **two** three four\n\n- five six seven");
+        let shown = plain(&lines(&rt, &theme, 12));
+        assert_eq!(shown, ["│ one two", "│ three four", "", "• five six", "  seven"]);
     }
 
     #[test]
