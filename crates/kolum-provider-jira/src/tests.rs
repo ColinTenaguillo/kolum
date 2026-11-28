@@ -522,7 +522,7 @@ fn route(method: &str, target: &str) -> Option<(&'static str, &'static str)> {
         ("PUT", "/rest/agile/1.0/issue/rank") => return Some(("204 No Content", "")),
         ("POST", "/rest/api/3/issueLink") => return Some(("201 Created", "")),
         ("DELETE", "/rest/api/3/issueLink/10001") => return Some(("204 No Content", "")),
-        ("POST", "/rest/api/3/issue/ACME-5/comment") => {
+        ("POST", "/rest/api/3/issue/ACME-5/comment" | "/rest/api/2/issue/ACME-5/comment") => {
             return Some(("201 Created", fixture!("comment_created.json")));
         }
         ("POST", "/gateway/api/graphql") => return Some(("200 OK", fixture!("field_layout.json"))),
@@ -1017,6 +1017,22 @@ async fn a_search_for_people_who_are_nobody_finds_nothing() {
     assert_eq!(page, Page { items: vec![], next: None });
     let seen = jira.seen.lock().unwrap();
     assert!(!seen.iter().any(|r| r.starts_with("/rest/api/3/search")), "{seen:?}");
+}
+
+/// Data Center reads wiki markup, so a comment goes as wiki markup: a
+/// Markdown table written in `$EDITOR` is a table on Jira's page.
+#[tokio::test]
+async fn a_data_center_comment_goes_as_wiki_markup() {
+    let jira = fake_jira(None).await;
+    let p = JiraProvider::new(JiraSettings { flavor: JiraFlavor::DataCenter, ..settings(&jira) });
+    let body = RichText::from_markdown("It **fails**:\n\n| a | b |\n|---|---|\n| 1 | 2 |");
+    p.comment(&IssueKey::parse("ACME-5"), body).await.unwrap();
+    let posts = sent(&jira, "POST");
+    let wiki = "It *fails*:\n\n||a||b||\n|1|2|";
+    assert_eq!(
+        parts(&posts[0]),
+        ("POST /rest/api/2/issue/ACME-5/comment", serde_json::json!({ "body": wiki }))
+    );
 }
 
 /// Data Center pages a search by offset, on its own API.

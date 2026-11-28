@@ -186,13 +186,17 @@ impl Reader {
     }
 }
 
-/// `\\` is a line break, `\*` a star.
+/// What wiki markup could read as markup; a `\` before one is its text.
+const MARKUP: &str = "*_-+[]{}|!#^~?";
+
+/// `\\` is a line break, `\*` a star; before any other character the
+/// backslash is text, as in `C:\dir`.
 fn escape(rest: &str, marks: Marks) -> Option<(Vec<Inline>, usize)> {
     let after = rest.strip_prefix('\\')?;
     if after.starts_with('\\') {
         return Some((vec![Inline::Break], 2));
     }
-    let c = after.chars().next()?;
+    let c = after.chars().next().filter(|c| MARKUP.contains(*c))?;
     Some((vec![Inline::Text { text: c.into(), marks }], 1 + c.len_utf8()))
 }
 
@@ -288,13 +292,15 @@ fn list_marker(line: &str) -> Option<(&str, &str)> {
     fits.then_some((marker, rest.strip_prefix(' ')?))
 }
 
-/// The cells of a table row: split on `|` or `||` outside `[…]` and `{…}`;
-/// an empty cell between two keeps its place.
+/// The cells of a table row: split on `|` or `||` outside `[…]` and `{…}`
+/// and not escaped; an empty cell between two keeps its place.
 fn split_cells(row: &str) -> Vec<&str> {
     let (mut cells, mut depth, mut start) = (vec![], 0i32, 0);
     let mut chars = row.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         match c {
+            // Inside `{{code}}` a backslash is text.
+            '\\' if depth <= 0 => drop(chars.next()),
             '[' | '{' => depth += 1,
             ']' | '}' => depth -= 1,
             '|' if depth <= 0 => {
@@ -373,6 +379,162 @@ fn merge(inlines: Vec<Inline>) -> Vec<Inline> {
             continue;
         }
         out.push(inline);
+    }
+    out
+}
+
+/// The other way, for writes: `RichText` as wiki markup, which Data Center
+/// reads back to the same tree.
+/// ponytail: wiki markup has no way, or no short one, to write these, so
+/// they do not come back the same: a mark glued to a word (`a**b**c`);
+/// inline code holding `}}` or ending in `}`; a literal `\` before `\` or
+/// markup; `|` or `]` in a link's text; a paragraph starting `bq. ` or
+/// `h1. `; a code block or table inside a list item (it ends the list),
+/// a quote in a quote; an error panel (a warning). Upgrade path: `{noformat}`
+/// for such code, `&#92;` for the backslash, if a Data Center user hits one.
+pub fn from_rich_text(rt: &RichText) -> String {
+    rt.blocks.iter().map(block_out).collect::<Vec<_>>().join("\n\n")
+}
+
+fn block_out(block: &Block) -> String {
+    match block {
+        Block::Paragraph(inlines) => inlines_out(inlines),
+        Block::Heading { level, content } => format!("h{level}. {}", inlines_out(content)),
+        Block::List { ordered, items } => list_out(*ordered, items, "").join("\n"),
+        Block::Code { language: Some(l), text } if JIRA_LANGUAGES.contains(&l.as_str()) => {
+            format!("{{code:{l}}}\n{text}\n{{code}}")
+        }
+        Block::Code { text, .. } => format!("{{noformat}}\n{text}\n{{noformat}}"),
+        Block::Quote(blocks) => format!("{{quote}}\n{}\n{{quote}}", from_blocks(blocks)),
+        Block::Panel { kind, blocks } => {
+            let tag = panel_tag(*kind);
+            format!("{{{tag}}}\n{}\n{{{tag}}}", from_blocks(blocks))
+        }
+        Block::Table { header, rows } => table_out(*header, rows),
+        Block::Rule => "----".into(),
+    }
+}
+
+/// The languages Data Center's `{code}` macro formats; it shows an error
+/// for any other, and formats one left unnamed as Java.
+const JIRA_LANGUAGES: [&str; 35] = [
+    "actionscript",
+    "ada",
+    "applescript",
+    "bash",
+    "c",
+    "c#",
+    "c++",
+    "cpp",
+    "css",
+    "erlang",
+    "go",
+    "groovy",
+    "haskell",
+    "html",
+    "java",
+    "javascript",
+    "js",
+    "json",
+    "lua",
+    "none",
+    "nyan",
+    "objc",
+    "perl",
+    "php",
+    "python",
+    "r",
+    "rainbow",
+    "ruby",
+    "scala",
+    "sh",
+    "sql",
+    "swift",
+    "visualbasic",
+    "xml",
+    "yaml",
+];
+
+fn from_blocks(blocks: &[Block]) -> String {
+    from_rich_text(&RichText { blocks: blocks.to_vec(), lossy: false })
+}
+
+/// `* item`, its nested list under `** item` or `*# item`.
+fn list_out(ordered: bool, items: &[Vec<Block>], prefix: &str) -> Vec<String> {
+    let marker = format!("{prefix}{}", if ordered { '#' } else { '*' });
+    let mut out = vec![];
+    for item in items {
+        let mut text = vec![];
+        let mut nested = vec![];
+        for block in item {
+            match block {
+                Block::Paragraph(inlines) => text.push(inlines_out(inlines)),
+                Block::List { ordered, items } => nested.extend(list_out(*ordered, items, &marker)),
+                other => nested.push(block_out(other)),
+            }
+        }
+        out.push(format!("{marker} {}", text.join("\\\\")));
+        out.extend(nested);
+    }
+    out
+}
+
+fn panel_tag(kind: PanelKind) -> &'static str {
+    match kind {
+        PanelKind::Info => "info",
+        PanelKind::Note => "note",
+        PanelKind::Success => "tip",
+        PanelKind::Warning | PanelKind::Error => "warning",
+    }
+}
+
+/// `||head||head||` then `|cell|cell|`; an empty cell is a space, `||`
+/// being a header's separator.
+fn table_out(header: bool, rows: &[Vec<Vec<Inline>>]) -> String {
+    let row = |(r, cells): (usize, &Vec<Vec<Inline>>)| {
+        let sep = if header && r == 0 { "||" } else { "|" };
+        let cell = |c: &Vec<Inline>| Some(inlines_out(c)).filter(|s| !s.is_empty());
+        let cells: Vec<String> = cells.iter().map(|c| cell(c).unwrap_or(" ".into())).collect();
+        format!("{sep}{}{sep}", cells.join(sep))
+    };
+    rows.iter().enumerate().map(row).collect::<Vec<_>>().join("\n")
+}
+
+fn inlines_out(inlines: &[Inline]) -> String {
+    inlines.iter().map(inline_out).collect()
+}
+
+fn inline_out(inline: &Inline) -> String {
+    match inline {
+        Inline::Text { text, marks } => marked_out(text, *marks),
+        Inline::Link { text, url } if text == url => format!("[{url}]"),
+        Inline::Link { text, url } => format!("[{text}|{url}]"),
+        Inline::Mention { id: Some(id), .. } => format!("[~{}]", id.as_str()),
+        Inline::Mention { id: None, name } => escape_out(&format!("@{name}")),
+        Inline::Emoji(e) => e.clone(),
+        Inline::Break => "\\\\".into(),
+    }
+}
+
+/// `{{code}}`, then `-strike-`, `_italic_` and `*bold*` around it.
+fn marked_out(text: &str, marks: Marks) -> String {
+    let mut out = if marks.code { format!("{{{{{text}}}}}") } else { escape_out(text) };
+    for (on, c) in [(marks.strike, '-'), (marks.italic, '_'), (marks.bold, '*')] {
+        if on {
+            out = format!("{c}{out}{c}");
+        }
+    }
+    out
+}
+
+/// Every character wiki markup could read as markup, escaped.
+fn escape_out(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if MARKUP.contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
     }
     out
 }
@@ -588,6 +750,63 @@ mod tests {
                 Block::Code { language: None, text: "x = 1".into() },
                 para("then restart"),
             ]
+        );
+    }
+
+    /// What kolum writes to Data Center, Jira reads back as it was (seen
+    /// as Markdown: the Markdown reader splits a text run where wiki's
+    /// joins it).
+    fn round_trip(rt: &RichText) {
+        let wiki = from_rich_text(rt);
+        assert_eq!(to_rich_text(&wiki).to_markdown(), rt.to_markdown(), "{wiki}");
+    }
+
+    #[test]
+    fn a_markdown_table_goes_to_data_center_as_a_wiki_table() {
+        let rt = RichText::from_markdown("| a | b |\n|---|---|\n| 1 | 2 |");
+        assert_eq!(from_rich_text(&rt), "||a||b||\n|1|2|");
+        round_trip(&rt);
+    }
+
+    #[test]
+    fn an_empty_cell_and_code_ending_in_a_backslash_keep_their_columns() {
+        let rt = RichText::from_markdown("| a | b | c |\n|---|---|---|\n|  | `C:\\` | 2 |");
+        assert_eq!(from_rich_text(&rt), "||a||b||c||\n| |{{C:\\}}|2|");
+        round_trip(&rt);
+    }
+
+    /// Data Center's code macro errs on a language it does not know.
+    #[test]
+    fn code_in_a_language_jira_does_not_know_goes_unformatted() {
+        let rt = RichText::from_markdown("```rust\nlet a = 1;\n```\n\n```python\nx = 1\n```");
+        assert_eq!(
+            from_rich_text(&rt),
+            "{noformat}\nlet a = 1;\n{noformat}\n\n{code:python}\nx = 1\n{code}"
+        );
+    }
+
+    #[test]
+    fn every_block_and_mark_goes_to_data_center_and_back() {
+        round_trip(&RichText::from_markdown(
+            "## Steps\n\nIt **fails** in _prod_ with `a_b`, ~~gone~~, [docs](https://x.io) and a\\\nbreak.\n\n\
+             snake_case, 2 * 3 - 1 = 5, [x] {y} a|b and C:\\dir\n\n\
+             - one\n  - nested\n- two\n\n1. first\n2. second\n\n> quoted\n\n\
+             ```python\nx = 1\n```\n\n> [!WARNING]\n> careful\n\n\
+             | head | *bold* |\n|---|---|\n| a\\|b | [l](https://y.io) |\n\n---\n\n\
+             > [!IMPORTANT]\n> i\n\n> [!NOTE]\n> n\n\n> [!TIP]\n> t\n\n<https://z.io>\n",
+        ));
+        let ana = Inline::Mention { id: Some(UserId::new("ana")), name: "ana".into() };
+        round_trip(&RichText {
+            blocks: vec![Block::Paragraph(vec![text("hi "), ana])],
+            lossy: false,
+        });
+        let nobody = Inline::Mention { id: None, name: "bo_b".into() };
+        assert_eq!(
+            from_rich_text(&RichText {
+                blocks: vec![Block::Paragraph(vec![nobody])],
+                lossy: false
+            }),
+            "@bo\\_b"
         );
     }
 }

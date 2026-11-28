@@ -78,7 +78,7 @@ impl JiraProvider {
     fn rich(&self, rt: &RichText) -> serde_json::Value {
         match self.settings.flavor {
             JiraFlavor::Cloud => adf::from_rich_text(rt),
-            JiraFlavor::DataCenter => json!(rt.to_markdown()),
+            JiraFlavor::DataCenter => json!(wiki::from_rich_text(rt)),
         }
     }
 
