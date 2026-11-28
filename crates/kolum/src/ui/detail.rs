@@ -385,7 +385,9 @@ impl DetailView {
     }
 
     fn tabs(&self, theme: &Theme) -> (Vec<Span<'static>>, std::ops::Range<usize>) {
-        let comments = self.loaded.as_ref().map_or(0, |d| d.comments.len());
+        let replies = |c: &kolum_domain::Comment| c.thread.as_ref().map_or(0, |t| t.replies.len());
+        let count = |d: &IssueDetail| d.comments.iter().map(|c| 1 + replies(c)).sum();
+        let comments: usize = self.loaded.as_deref().map_or(0, count);
         let names = [
             format!("{} Comments ({comments})", glyph::icon::COMMENTS),
             "History".into(),
@@ -522,25 +524,55 @@ fn ref_line(r: &IssueRef, relation: &str, theme: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
+/// After the name and date of a thread's first comment: where it is, and
+/// whether it is resolved.
+fn thread_tag(thread: &kolum_domain::Thread, theme: &Theme) -> Option<Span<'static>> {
+    let on = thread.on.as_ref().map(|on| format!("on {on}"));
+    let resolved = thread.resolved.then(|| "resolved".to_string());
+    let tag: Vec<String> = on.into_iter().chain(resolved).collect();
+    (!tag.is_empty()).then(|| Span::styled(format!("  {}", tag.join(" · ")), theme.muted))
+}
+
+/// A name and a date over what happened then.
+fn who(name: &str, at: time::OffsetDateTime, theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(name.to_string(), Style::new().fg(theme.fg).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  {}", glyph::datetime(at)), Style::new().fg(theme.muted)),
+    ])
+}
+
+/// A comment, and the thread it opens: its replies behind a gutter, or,
+/// once resolved, how many there are.
+fn comment_lines(c: &kolum_domain::Comment, theme: &Theme, cols: u16) -> Vec<Line<'static>> {
+    let mut lines = vec![who(&c.author.display_name, c.created, theme)];
+    lines.extend(rich::lines(&c.body, theme, cols));
+    let Some(thread) = &c.thread else { return lines };
+    lines[0].spans.extend(thread_tag(thread, theme));
+    let replies: Vec<Line<'static>> = if thread.resolved {
+        let n = thread.replies.len();
+        let folded = format!("{n} repl{}", if n == 1 { "y" } else { "ies" });
+        (n > 0).then(|| Line::styled(folded, theme.muted)).into_iter().collect()
+    } else {
+        let cols = cols.saturating_sub(2);
+        thread.replies.iter().flat_map(|r| comment_lines(r, theme, cols)).collect()
+    };
+    let gutter = Span::styled("│ ", Style::new().fg(theme.border));
+    let cols = usize::from(cols.saturating_sub(2));
+    lines.extend(rich::indent(replies, gutter.clone(), gutter, cols));
+    lines
+}
+
 /// Comments, history, or both by date, newest last as on the web.
 fn activity(detail: &IssueDetail, tab: Tab, theme: &Theme, cols: u16) -> Vec<Line<'static>> {
     let mut entries: Vec<(time::OffsetDateTime, Vec<Line<'static>>)> = vec![];
-    let who = |name: &str, at| {
-        Line::from(vec![
-            Span::styled(name.to_string(), Style::new().fg(theme.fg).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("  {}", glyph::datetime(at)), Style::new().fg(theme.muted)),
-        ])
-    };
     if tab != Tab::History {
         for c in &detail.comments {
-            let mut lines = vec![who(&c.author.display_name, c.created)];
-            lines.extend(rich::lines(&c.body, theme, cols));
-            entries.push((c.created, lines));
+            entries.push((c.created, comment_lines(c, theme, cols)));
         }
     }
     if tab != Tab::Comments {
         for a in &detail.activity {
-            let mut lines = vec![who(&a.author.display_name, a.at)];
+            let mut lines = vec![who(&a.author.display_name, a.at, theme)];
             for ch in &a.changes {
                 lines.push(Line::from(vec![
                     Span::styled(format!("{}: ", ch.field), Style::new().fg(theme.muted)),
@@ -849,6 +881,79 @@ mod tests {
         let shown = Shown { fields: None, sections: None, layout: None };
         let pictures = Pictures { avatar, shot };
         render(width, height, |f| view.draw(f, f.area(), &theme(), shown, None, pictures))
+    }
+
+    /// The comments of `ACME-10` with one review thread: `resolved` or
+    /// not, a reply.
+    async fn with_thread(resolved: bool, reply: &str) -> Vec<String> {
+        let detail = thread_detail(resolved, reply).await;
+        activity(&detail, Tab::Comments, &theme(), 60).iter().map(|l| l.to_string()).collect()
+    }
+
+    async fn thread_detail(resolved: bool, reply: &str) -> IssueDetail {
+        let issue = acme("ACME-10").await;
+        let say = |id: &str, name: &str, body: &str, hour| kolum_domain::Comment {
+            id: id.into(),
+            author: kolum_domain::User {
+                id: kolum_domain::UserId::new(name),
+                display_name: name.into(),
+                avatar_url: None,
+            },
+            body: RichText::from_markdown(body),
+            created: issue.created + time::Duration::hours(hour),
+            thread: None,
+        };
+        let reply = say("r", "Bob", reply, 2);
+        let on = Some("src/picker.rs:12".into());
+        let thread = kolum_domain::Thread { on, resolved, replies: vec![reply] };
+        let opening = kolum_domain::Comment { thread: Some(thread), ..say("o", "Ana", "Why?", 1) };
+        IssueDetail {
+            issue,
+            comments: vec![opening],
+            activity: vec![],
+            layout: None,
+            children: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn the_tab_counts_a_threads_replies_with_its_comment() {
+        let detail = thread_detail(true, "ok").await;
+        let mut view = DetailView::new(detail.issue.clone());
+        view.loaded = Some(std::sync::Arc::new(detail));
+        let (tabs, _) = view.tabs(&theme());
+        let tabs: String = tabs.iter().map(|s| s.content.to_string()).collect();
+        assert!(tabs.contains("Comments (2)"), "{tabs}");
+    }
+
+    #[tokio::test]
+    async fn a_thread_shows_where_it_is_and_its_replies_under_it() {
+        let lines = with_thread(false, "To keep the borrow short.").await;
+        assert!(
+            lines[0].starts_with("Ana") && lines[0].ends_with("on src/picker.rs:12"),
+            "{lines:?}"
+        );
+        assert_eq!(lines[1], "Why?");
+        assert!(lines[2].starts_with("│ Bob"), "{lines:?}");
+        assert_eq!(lines[3], "│ To keep the borrow short.");
+        assert_eq!(lines.len(), 4, "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn a_resolved_thread_keeps_its_comment_and_folds_its_replies() {
+        let lines = with_thread(true, "To keep the borrow short.").await;
+        assert!(lines[0].ends_with("on src/picker.rs:12 · resolved"), "{lines:?}");
+        assert_eq!(lines[1], "Why?");
+        assert_eq!(lines[2], "│ 1 reply");
+        assert_eq!(lines.len(), 3, "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn a_long_reply_keeps_its_gutter_on_every_line() {
+        let lines = with_thread(false, &"word ".repeat(40)).await;
+        let reply = &lines[3..];
+        assert!(reply.len() > 1 && reply.iter().all(|l| l.starts_with("│ word")), "{lines:?}");
+        assert!(reply.iter().all(|l| crate::ui::text::width(l) <= 60), "{lines:?}");
     }
 
     #[tokio::test]

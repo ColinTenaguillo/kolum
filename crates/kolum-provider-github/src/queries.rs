@@ -44,9 +44,14 @@ pub fn item() -> String {
     format!("query($id: ID!) {{ node(id: $id) {{ ...Item }} }}\n{ITEM}")
 }
 
+/// ponytail: the first 100 of each list, no paging; page by `pageInfo`
+/// once a pull request has more.
 pub const COMMENTS: &str = r#"query($id: ID!) { node(id: $id) {
   ... on Issue { comments(first: 100) { nodes { id author { login } body createdAt } } }
-  ... on PullRequest { comments(first: 100) { nodes { id author { login } body createdAt } } }
+  ... on PullRequest { comments(first: 100) { nodes { id author { login } body createdAt } }
+    reviews(first: 100) { nodes { id author { login } body createdAt } }
+    reviewThreads(first: 100) { nodes { isResolved path line originalLine
+      comments(first: 100) { nodes { id author { login } body createdAt state } } } } }
 } }"#;
 
 pub const SEARCH: &str = r#"query($q: String!, $after: String) {

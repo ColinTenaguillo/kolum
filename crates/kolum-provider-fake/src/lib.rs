@@ -260,6 +260,7 @@ impl FakeProvider {
                 author: user(author),
                 body: RichText::from_markdown(body),
                 created: created_at(n) + Duration::hours(i as i64 + 1),
+                thread: None,
             });
         }
         let activity = issues
@@ -622,6 +623,7 @@ impl IssueWriter for FakeProvider {
             author: user(0),
             body,
             created: OffsetDateTime::now_utc(),
+            thread: None,
         };
         list.push(comment.clone());
         Ok(comment)

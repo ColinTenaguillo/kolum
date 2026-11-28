@@ -219,6 +219,24 @@ async fn an_issue_reads_again_by_its_item_and_its_comments_by_its_content() {
     assert_eq!(comments[1].author.display_name, "ghost", "a deleted account");
     assert!(p.comments(&IssueKey::parse("draft-ccc333")).await.unwrap().is_empty());
     assert!(p.activity(&key).await.unwrap().is_empty());
+    assert!(comments[0].thread.is_none(), "an issue comment opens no thread");
+    // A review's text is a lone comment, an empty one none. A review
+    // thread is its first comment, the others its replies, a reply not
+    // sent yet left out; one whose first comment is unreadable or gone is
+    // none.
+    let said: Vec<_> = comments.iter().map(|c| c.body.plain_text()).collect();
+    assert_eq!(
+        said,
+        ["Seen with --release too.", "+1", "Please split this PR", "Why clone here?", "Typo"]
+    );
+    assert!(comments[2].thread.is_none());
+    let thread = comments[3].thread.as_ref().unwrap();
+    assert_eq!((thread.on.as_deref(), thread.resolved), (Some("src/picker.rs:12"), true));
+    let replies: Vec<_> = thread.replies.iter().map(|r| r.body.plain_text()).collect();
+    assert_eq!(replies, ["To keep the borrow short."]);
+    assert!(thread.replies[0].thread.is_none());
+    let outdated = comments[4].thread.as_ref().unwrap();
+    assert_eq!(outdated.on.as_deref(), Some("README.md:3"), "the line it was on");
     assert!(matches!(p.issue(&IssueKey::parse("kolum#999")).await, Err(DomainError::NotFound(_))));
     let seen = gh.seen.lock().unwrap();
     assert!(seen.iter().any(|r| r["variables"]["id"] == "PVTI_aaa111"));

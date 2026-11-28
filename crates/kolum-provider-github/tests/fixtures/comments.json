@@ -21,6 +21,97 @@
             "createdAt": "2026-10-02T10:00:00Z"
           }
         ]
+      },
+      "reviewThreads": {
+        "nodes": [
+          {
+            "isResolved": true,
+            "path": "src/picker.rs",
+            "line": 12,
+            "comments": {
+              "nodes": [
+                {
+                  "id": "PRRC_1",
+                  "author": { "id": "U_ana", "login": "anasilva", "name": "", "avatarUrl": null },
+                  "body": "Why **clone** here?",
+                  "createdAt": "2026-10-01T09:00:00Z"
+                },
+                {
+                  "id": "PRRC_2",
+                  "author": null,
+                  "body": "To keep the borrow short.",
+                  "createdAt": "2026-10-03T09:00:00Z"
+                },
+                {
+                  "id": "PRRC_3",
+                  "author": { "id": "U_me", "login": "me", "name": "", "avatarUrl": null },
+                  "body": "Not sent yet",
+                  "createdAt": "2026-10-04T09:00:00Z",
+                  "state": "PENDING"
+                }
+              ]
+            }
+          },
+          {
+            "isResolved": false,
+            "path": "README.md",
+            "line": null,
+            "originalLine": 3,
+            "comments": {
+              "nodes": [
+                {
+                  "id": "PRRC_4",
+                  "author": { "id": "U_ana", "login": "anasilva", "name": "", "avatarUrl": null },
+                  "body": "Typo",
+                  "createdAt": "2026-10-05T09:00:00Z"
+                }
+              ]
+            }
+          },
+          {
+            "isResolved": false,
+            "path": "a.rs",
+            "line": 1,
+            "comments": {
+              "nodes": [
+                {
+                  "id": "PRRC_5",
+                  "author": null,
+                  "body": "An opener of unreadable date",
+                  "createdAt": "not a date"
+                },
+                {
+                  "id": "PRRC_6",
+                  "author": null,
+                  "body": "Its reply",
+                  "createdAt": "2026-10-06T09:00:00Z"
+                }
+              ]
+            }
+          },
+          {
+            "isResolved": false,
+            "path": "b.rs",
+            "line": 1,
+            "comments": { "nodes": [] }
+          }
+        ]
+      },
+      "reviews": {
+        "nodes": [
+          {
+            "id": "PRR_1",
+            "author": { "id": "U_ana", "login": "anasilva", "name": "", "avatarUrl": null },
+            "body": "Please split this PR",
+            "createdAt": "2026-10-07T09:00:00Z"
+          },
+          {
+            "id": "PRR_2",
+            "author": { "id": "U_ana", "login": "anasilva", "name": "", "avatarUrl": null },
+            "body": "",
+            "createdAt": "2026-10-07T10:00:00Z"
+          }
+        ]
       }
     }
   }

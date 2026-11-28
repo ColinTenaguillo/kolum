@@ -558,12 +558,10 @@ impl IssueReader for GithubProvider {
             return Ok(vec![]);
         }
         let data = self.graphql(queries::COMMENTS, json!({ "id": known.content })).await?;
-        Ok(data["node"]["comments"]["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(comment)
-            .collect())
+        let node = &data["node"];
+        let reviews = nodes(&node["reviews"]).filter(|r| r["body"].as_str() != Some(""));
+        let lone = nodes(&node["comments"]).chain(reviews).filter_map(comment);
+        Ok(lone.chain(nodes(&node["reviewThreads"]).filter_map(review_thread)).collect())
     }
 
     /// Not read yet: GitHub's timeline is its own large query.
@@ -582,7 +580,31 @@ fn comment(c: &Value) -> Option<Comment> {
         }),
         body: RichText::from_markdown(c["body"].as_str().unwrap_or("")),
         created: datetime(&c["createdAt"])?,
+        thread: None,
     })
+}
+
+/// A connection's `nodes`, none when it is absent (an issue has no
+/// review threads).
+fn nodes(connection: &Value) -> impl Iterator<Item = &Value> {
+    connection["nodes"].as_array().into_iter().flatten()
+}
+
+/// A pull request's review thread: its first comment, the others its
+/// replies, leaving out what the viewer has not sent yet; none when its
+/// first comment is gone or unreadable. Its line is the one it was
+/// written on once the code has moved.
+fn review_thread(t: &Value) -> Option<Comment> {
+    let mut sent = nodes(&t["comments"]).filter(|c| c["state"] != "PENDING");
+    let first = comment(sent.next()?)?;
+    let line = t["line"].as_u64().or_else(|| t["originalLine"].as_u64());
+    let on = t["path"].as_str().map(|path| match line {
+        Some(line) => format!("{path}:{line}"),
+        None => path.to_string(),
+    });
+    let resolved = t["isResolved"].as_bool().unwrap_or_default();
+    let replies = sent.filter_map(comment).collect();
+    Some(Comment { thread: Some(Thread { on, resolved, replies }), ..first })
 }
 
 /// The mutation that edits the title and body of this kind of content.

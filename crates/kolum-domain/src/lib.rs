@@ -19,7 +19,7 @@ pub use issue::{
     ActivityEntry, Attachment, Comment, CustomField, EditableField, Estimate, FieldChange,
     FieldEdit, FieldKind, FieldLayout, FieldValue, Issue, IssueKind, IssueLink, IssueRef,
     IssueType, IssueUpdate, LayoutField, LinkType, NewIssue, NewLink, Priority, Sprint, Status,
-    StatusCategory, Transition, User,
+    StatusCategory, Thread, Transition, User,
 };
 pub use ports::{
     BoardSource, Capabilities, Capability, IssueInFull, IssueReader, IssueSearch, IssueWriter,

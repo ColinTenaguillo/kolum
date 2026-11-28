@@ -879,6 +879,7 @@ async fn the_screen_shows_the_read_the_service_sent_last() {
                 author: issue.reporter.clone().unwrap(),
                 body: kolum_domain::RichText::from_markdown("hello"),
                 created: issue.created,
+                thread: None,
             })
             .collect(),
         activity: vec![],

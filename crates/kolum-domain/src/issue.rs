@@ -509,6 +509,20 @@ pub struct Comment {
     pub body: RichText,
     #[serde(with = "time::serde::rfc3339")]
     pub created: OffsetDateTime,
+    /// The thread this comment opens, when the provider has threads (a
+    /// pull request's review comments); none for a lone comment.
+    #[serde(default)]
+    pub thread: Option<Thread>,
+}
+
+/// What follows the comment that opens a thread.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Thread {
+    /// The file and line it is about, `src/main.rs:12`, when it is on code.
+    pub on: Option<String>,
+    pub resolved: bool,
+    /// The answers, oldest first; they open no thread of their own.
+    pub replies: Vec<Comment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

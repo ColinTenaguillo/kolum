@@ -632,6 +632,7 @@ pub fn comment(dto: &CommentDto) -> Option<Comment> {
         author: dto.author.as_ref().map_or_else(someone, user),
         body: description(&dto.body),
         created: datetime(&dto.created)?,
+        thread: None,
     })
 }
 
