@@ -522,7 +522,11 @@ fn route(method: &str, target: &str) -> Option<(&'static str, &'static str)> {
         ("PUT", "/rest/agile/1.0/issue/rank") => return Some(("204 No Content", "")),
         ("POST", "/rest/api/3/issueLink") => return Some(("201 Created", "")),
         ("DELETE", "/rest/api/3/issueLink/10001") => return Some(("204 No Content", "")),
-        ("POST", "/rest/api/3/issue/ACME-5/comment" | "/rest/api/2/issue/ACME-5/comment") => {
+        ("POST", "/rest/api/3/issue/ACME-5/comment" | "/rest/api/2/issue/ACME-5/comment")
+        | (
+            "PUT",
+            "/rest/api/3/issue/ACME-5/comment/10001" | "/rest/api/2/issue/ACME-5/comment/10001",
+        ) => {
             return Some(("201 Created", fixture!("comment_created.json")));
         }
         ("POST", "/gateway/api/graphql") => return Some(("200 OK", fixture!("field_layout.json"))),
@@ -539,6 +543,10 @@ fn route(method: &str, target: &str) -> Option<(&'static str, &'static str)> {
         "200 OK",
         match path {
             "/rest/api/3/field" | "/rest/api/2/field" => fixture!("fields.json"),
+            // A comment only developers see.
+            "/rest/api/3/issue/ACME-5/comment/10001" | "/rest/api/2/issue/ACME-5/comment/10001" => {
+                r#"{"id":"10001","body":"x","visibility":{"type":"role","value":"Developers"}}"#
+            }
             "/rest/api/3/priority" | "/rest/api/2/priority" => fixture!("priorities.json"),
             "/rest/api/2/search" => r#"{"startAt":0,"maxResults":50,"total":0,"issues":[]}"#,
             "/_edge/tenant_info" => r#"{"cloudId": "cloud-1"}"#,
@@ -1032,6 +1040,38 @@ async fn a_data_center_comment_goes_as_wiki_markup() {
     assert_eq!(
         parts(&posts[0]),
         ("POST /rest/api/2/issue/ACME-5/comment", serde_json::json!({ "body": wiki }))
+    );
+}
+
+/// An edit puts the comment's new body in each flavour's own format.
+#[tokio::test]
+async fn a_comment_is_edited_in_place_in_each_flavours_format() {
+    let jira = fake_jira(None).await;
+    let key = IssueKey::parse("ACME-5");
+    let body = || "It **fails**";
+    let cloud = provider(&jira);
+    let edited = cloud.edit_comment(&key, "10001", body()).await.unwrap();
+    assert!(!edited.id.is_empty());
+    let dc = JiraProvider::new(JiraSettings { flavor: JiraFlavor::DataCenter, ..settings(&jira) });
+    dc.edit_comment(&key, "10001", body()).await.unwrap();
+    // Whom it is shown to is read first and sent again, or the edit could
+    // show it to everyone.
+    let puts = sent(&jira, "PUT");
+    let adf = adf::from_rich_text(&RichText::from_markdown(body()));
+    let developers = serde_json::json!({ "type": "role", "value": "Developers" });
+    assert_eq!(
+        parts(&puts[0]),
+        (
+            "PUT /rest/api/3/issue/ACME-5/comment/10001",
+            serde_json::json!({ "body": adf, "visibility": developers })
+        )
+    );
+    assert_eq!(
+        parts(&puts[1]),
+        (
+            "PUT /rest/api/2/issue/ACME-5/comment/10001",
+            serde_json::json!({ "body": "It *fails*", "visibility": developers })
+        )
     );
 }
 

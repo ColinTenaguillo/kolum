@@ -534,6 +534,34 @@ impl PickerSource for LinkChoice {
     }
 }
 
+/// One's own comments on an issue, newest first, to edit one.
+pub struct OwnComments {
+    pub key: kolum_domain::IssueKey,
+    pub comments: Vec<kolum_domain::Comment>,
+}
+
+impl PickerSource for OwnComments {
+    type Item = kolum_domain::Comment;
+
+    fn title(&self) -> String {
+        format!("Edit a comment of yours on {}", self.key)
+    }
+
+    fn candidates(&self, _query: &str) -> Vec<Self::Item> {
+        self.comments.clone()
+    }
+
+    fn haystack(&self, c: &Self::Item) -> String {
+        let text = c.body.plain_text().split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("{}  {text}", super::glyph::datetime(c.created))
+    }
+
+    fn act(&self, comments: &[Self::Item], action: Action) -> Option<Pick> {
+        let comment = comments.first().filter(|_| action == Action::Confirm)?.clone();
+        Some(Pick::EditComment { key: self.key.clone(), comment })
+    }
+}
+
 fn titled(verb: &str, keys: &[kolum_domain::IssueKey]) -> String {
     let keys: Vec<&str> = keys.iter().map(|k| k.as_str()).collect();
     format!("{verb} {}", keys.join(", "))

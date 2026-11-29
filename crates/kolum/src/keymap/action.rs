@@ -60,6 +60,7 @@ actions! {
     EditField "edit_field" "Edit one field in $EDITOR",
     ViewPictures "view_pictures" "The issue's pictures, full screen",
     Comment "comment" "Add a comment",
+    EditComment "edit_comment" "Edit one of your comments in $EDITOR",
     OpenBrowser "open_browser" "Open in the browser",
     CopyKey "copy_key" "Copy the key",
     CopyUrl "copy_url" "Copy the URL",
@@ -101,6 +102,7 @@ impl Action {
                 | Action::Assign
                 | Action::AssignMe
                 | Action::Comment
+                | Action::EditComment
                 | Action::Edit
                 | Action::EditField
                 | Action::Clone

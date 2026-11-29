@@ -112,6 +112,12 @@ pub fn comment_write(key: IssueKey, text: RichText) -> Outgoing {
     (key, Change::Update(IssueUpdate::default()), Write::Comment(text))
 }
 
+/// The Markdown `body` for the issue's comment `id`: nor does it change
+/// the card.
+pub fn comment_edit_write(key: IssueKey, id: String, body: String) -> Outgoing {
+    (key, Change::Update(IssueUpdate::default()), Write::EditComment { id, body })
+}
+
 /// The issue next to `other` in the provider's order: after it when it
 /// goes `down`, before it otherwise.
 pub fn rank_write(key: IssueKey, other: IssueKey, down: bool) -> Outgoing {
@@ -168,6 +174,12 @@ pub enum Write {
     },
     Assign(Option<UserId>),
     Comment(RichText),
+    /// The comment `id`, its body made the Markdown `body`, sent as
+    /// written where the provider keeps Markdown.
+    EditComment {
+        id: String,
+        body: String,
+    },
     Update(IssueUpdate),
     Rank(Rank),
     Link(NewLink),
@@ -571,10 +583,14 @@ mod tests {
         let nobody = (one.clone(), Change::Assignee(None), Write::Assign(None));
         assert_eq!(assign_writes(std::slice::from_ref(&one), None), [nobody]);
 
-        let (key, change, write) = comment_write(one.clone(), RichText::from_markdown("*hi*"));
+        let hi = || RichText::from_markdown("*hi*");
+        let (key, change, write) = comment_write(one.clone(), hi());
         assert_eq!(key, one);
         assert_eq!(change, Change::Update(IssueUpdate::default()), "a comment changes no field");
-        assert_eq!(write, Write::Comment(RichText::from_markdown("*hi*")));
+        assert_eq!(write, Write::Comment(hi()));
+        let (_, change, write) = comment_edit_write(one.clone(), "c1".into(), "*hi*".into());
+        assert_eq!(change, Change::Update(IssueUpdate::default()), "nor does an edit");
+        assert_eq!(write, Write::EditComment { id: "c1".into(), body: "*hi*".into() });
 
         let after = Rank::After(two.clone());
         assert_eq!(rank_write(one.clone(), two.clone(), true).2, Write::Rank(after.clone()));

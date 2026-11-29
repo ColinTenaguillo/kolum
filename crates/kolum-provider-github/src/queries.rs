@@ -24,10 +24,10 @@ const ITEM: &str = r#"fragment Item on ProjectV2Item {
     __typename
     ... on DraftIssue { id title body createdAt updatedAt creator { login }
       assignees(first: 10) { nodes { id login name avatarUrl } } }
-    ... on Issue { id number title body url state createdAt updatedAt author { login }
+    ... on Issue { id number title body url state createdAt updatedAt author { login ... on User { id } }
       repository { name } assignees(first: 10) { nodes { id login name avatarUrl } }
       labels(first: 20) { nodes { name } } parent { number title repository { name } } }
-    ... on PullRequest { id number title body url state createdAt updatedAt author { login }
+    ... on PullRequest { id number title body url state createdAt updatedAt author { login ... on User { id } }
       repository { name } assignees(first: 10) { nodes { id login name avatarUrl } }
       labels(first: 20) { nodes { name } } }
   }
@@ -47,11 +47,11 @@ pub fn item() -> String {
 /// ponytail: the first 100 of each list, no paging; page by `pageInfo`
 /// once a pull request has more.
 pub const COMMENTS: &str = r#"query($id: ID!) { node(id: $id) {
-  ... on Issue { comments(first: 100) { nodes { id author { login } body createdAt } } }
-  ... on PullRequest { comments(first: 100) { nodes { id author { login } body createdAt } }
-    reviews(first: 100) { nodes { id author { login } body createdAt } }
+  ... on Issue { comments(first: 100) { nodes { id author { login ... on User { id } } body createdAt } } }
+  ... on PullRequest { comments(first: 100) { nodes { id author { login ... on User { id } } body createdAt } }
+    reviews(first: 100) { nodes { id author { login ... on User { id } } body createdAt state } }
     reviewThreads(first: 100) { nodes { isResolved path line originalLine
-      comments(first: 100) { nodes { id author { login } body createdAt state } } } } }
+      comments(first: 100) { nodes { id author { login ... on User { id } } body createdAt state } } } } }
 } }"#;
 
 pub const SEARCH: &str = r#"query($q: String!, $after: String) {
@@ -59,10 +59,10 @@ pub const SEARCH: &str = r#"query($q: String!, $after: String) {
     pageInfo { hasNextPage endCursor }
     nodes {
       __typename
-      ... on Issue { id number title body url state createdAt updatedAt author { login }
+      ... on Issue { id number title body url state createdAt updatedAt author { login ... on User { id } }
         repository { name } assignees(first: 10) { nodes { id login name avatarUrl } }
         labels(first: 20) { nodes { name } } }
-      ... on PullRequest { id number title body url state createdAt updatedAt author { login }
+      ... on PullRequest { id number title body url state createdAt updatedAt author { login ... on User { id } }
         repository { name } assignees(first: 10) { nodes { id login name avatarUrl } }
         labels(first: 20) { nodes { name } } }
     }
@@ -86,7 +86,30 @@ pub const REMOVE_ASSIGNEES: &str = r#"mutation($id: ID!, $users: [ID!]!) {
 
 pub const ADD_COMMENT: &str = r#"mutation($id: ID!, $body: String!) {
   addComment(input: { subjectId: $id, body: $body }) {
-    commentEdge { node { id author { login } body createdAt } } } }"#;
+    commentEdge { node { id author { login ... on User { id } } body createdAt } } } }"#;
+
+/// What kind of thing a node is.
+pub const KIND: &str = "query($id: ID!) { node(id: $id) { __typename } }";
+
+/// The mutation that edits a comment of the kind GitHub names: a review's
+/// line comment, a review's text, else an issue's or a pull request's own
+/// comment. The answer is under `edited.node`.
+pub fn edit_comment(kind: &str) -> String {
+    let (mutation, id_field, node) = match kind {
+        "PullRequestReviewComment" => (
+            "updatePullRequestReviewComment",
+            "pullRequestReviewCommentId",
+            "pullRequestReviewComment",
+        ),
+        "PullRequestReview" => {
+            ("updatePullRequestReview", "pullRequestReviewId", "pullRequestReview")
+        }
+        _ => ("updateIssueComment", "id", "issueComment"),
+    };
+    format!(
+        "mutation($id: ID!, $body: String!) {{ edited: {mutation}(input: {{ {id_field}: $id, body: $body }}) {{\n  node: {node} {{ id author {{ login ... on User {{ id }} }} body createdAt }} }} }}"
+    )
+}
 
 pub const UPDATE_ISSUE: &str = r#"mutation($id: ID!, $title: String, $body: String) {
   updateIssue(input: { id: $id, title: $title, body: $body }) { clientMutationId } }"#;

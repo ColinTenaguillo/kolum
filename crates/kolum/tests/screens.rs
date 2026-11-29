@@ -880,6 +880,7 @@ async fn the_screen_shows_the_read_the_service_sent_last() {
                 body: kolum_domain::RichText::from_markdown("hello"),
                 created: issue.created,
                 thread: None,
+                source: None,
             })
             .collect(),
         activity: vec![],
@@ -2291,6 +2292,132 @@ async fn a_comment_goes_through_the_editor() {
     );
     app.on_edited(purpose, Err("vim exited with 1".into()));
     assert!(screen(&mut app, 120, 30).contains("$EDITOR: vim exited with 1"));
+}
+
+/// `ACME-5` open, read with these comments.
+async fn open_with_comments(comments: Vec<kolum_domain::Comment>) -> App {
+    let fake = FakeProvider::new();
+    let mut app = loaded().await;
+    press(&mut app, "/ACME-5<CR><CR>");
+    let issue = fake.issue(&IssueKey::parse("ACME-5")).await.unwrap();
+    let detail = IssueDetail { issue, comments, activity: vec![], layout: None, children: vec![] };
+    app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
+    app.take_effects();
+    app
+}
+
+/// `I`: one's own comment back in `$EDITOR`, then its new body sent; left
+/// as it was, nothing is sent.
+#[tokio::test]
+async fn ones_own_comment_is_edited_through_the_editor() {
+    use kolum::ui::EditPurpose;
+    let key = IssueKey::parse("ACME-5");
+    let fake = FakeProvider::new();
+    let comments = fake.comments(&key).await.unwrap();
+    let mut app = open_with_comments(comments.clone()).await;
+    press(&mut app, "I");
+    let Some(Effect::Edit { purpose, text }) = app.take_effects().pop() else {
+        panic!("expected the editor: the one comment of mine")
+    };
+    let mine = comments.iter().find(|c| c.author.id.as_str() == "u-camille").unwrap();
+    let EditPurpose::EditComment { id, .. } = &purpose else { panic!("{purpose:?}") };
+    assert_eq!(id, &mine.id);
+    assert!(text.starts_with("Raising the TTL to 120 s fixes it"), "{text}");
+
+    app.on_edited(purpose.clone(), Ok(text.clone()));
+    assert!(writes(app.take_effects()).is_empty(), "unchanged: nothing sent");
+    assert!(screen(&mut app, 120, 30).contains("left as it was"));
+    app.on_edited(purpose.clone(), Ok(String::new()));
+    assert!(writes(app.take_effects()).is_empty(), "emptied: nothing sent");
+    let help = &text[text.find("<!-- kolum:").unwrap()..];
+    app.on_edited(purpose, Ok(format!("Raising it to **120 s**\n\n{help}")));
+    let sent = writes(app.take_effects());
+    let body = "Raising it to **120 s**".to_string();
+    assert_eq!(sent[0].2, kolum_app::Write::EditComment { id: mine.id.clone(), body });
+}
+
+/// A comment kept as Markdown (GitHub) is edited as written: what the
+/// detail cannot show, HTML or a task box, goes back untouched.
+#[tokio::test]
+async fn a_comment_kept_as_markdown_is_edited_as_written() {
+    let key = IssueKey::parse("ACME-5");
+    let comments = FakeProvider::new().comments(&key).await.unwrap();
+    let mut mine = comments.iter().find(|c| c.author.id.as_str() == "u-camille").unwrap().clone();
+    let written = "Raising the TTL\n<details>log</details>\n- [ ] retry";
+    mine.source = Some(written.into());
+    let mut app = open_with_comments(vec![mine.clone()]).await;
+    press(&mut app, "I");
+    let Some(Effect::Edit { purpose, text }) = app.take_effects().pop() else { panic!() };
+    assert!(text.starts_with(written), "{text}");
+    assert!(!text.contains("cannot keep"), "nothing flattened: no warning");
+    let edited = written.replace("TTL", "TTL to 120 s");
+    app.on_edited(purpose, Ok(edited.clone()));
+    let sent = writes(app.take_effects());
+    assert_eq!(sent[0].2, kolum_app::Write::EditComment { id: mine.id, body: edited });
+}
+
+/// `I` before the issue is read says so; a comment Markdown flattens
+/// warns of it.
+#[tokio::test]
+async fn editing_waits_for_the_read_and_warns_of_a_flattened_comment() {
+    let mut app = loaded().await;
+    press(&mut app, "/ACME-5<CR><CR>");
+    app.take_effects();
+    press(&mut app, "I");
+    assert!(screen(&mut app, 120, 30).contains("ACME-5 is still being read"));
+
+    let key = IssueKey::parse("ACME-5");
+    let comments = FakeProvider::new().comments(&key).await.unwrap();
+    let mut mine = comments.iter().find(|c| c.author.id.as_str() == "u-camille").unwrap().clone();
+    mine.body.lossy = true;
+    let mut app = open_with_comments(vec![mine]).await;
+    press(&mut app, "I");
+    let Some(Effect::Edit { text, .. }) = app.take_effects().pop() else { panic!() };
+    assert!(text.contains("Markdown cannot keep"), "{text}");
+}
+
+/// With several of one's own comments, a reply in a thread among them,
+/// `I` asks which; with none, it says so.
+#[tokio::test]
+async fn one_of_several_own_comments_is_picked_and_none_is_said() {
+    use kolum::ui::EditPurpose;
+    let key = IssueKey::parse("ACME-5");
+    let mut comments = FakeProvider::new().comments(&key).await.unwrap();
+    let mine = comments.iter().find(|c| c.author.id.as_str() == "u-camille").unwrap().clone();
+    let reply = kolum_domain::Comment {
+        id: "r1".into(),
+        body: kolum_domain::RichText::from_markdown("Swapped the lock order"),
+        ..mine.clone()
+    };
+    let thread = kolum_domain::Thread { on: None, resolved: false, replies: vec![reply] };
+    comments[0].thread = Some(thread);
+    let mut app = open_with_comments(comments.clone()).await;
+    press(&mut app, "I");
+    settle(&mut app);
+    let picker = screen(&mut app, 120, 30);
+    assert!(
+        picker.contains("Swapped the lock order") && picker.contains("Raising the TTL"),
+        "{picker}"
+    );
+    press(&mut app, "swapped");
+    settle(&mut app);
+    press(&mut app, "<CR>");
+    let Some(Effect::Edit { purpose: EditPurpose::EditComment { id, .. }, .. }) =
+        app.take_effects().pop()
+    else {
+        panic!("expected the editor")
+    };
+    assert_eq!(id, "r1");
+
+    let theirs: Vec<_> = comments
+        .into_iter()
+        .filter(|c| c.id != mine.id)
+        .map(|c| kolum_domain::Comment { thread: None, ..c })
+        .collect();
+    let mut app = open_with_comments(theirs).await;
+    press(&mut app, "I");
+    assert!(app.take_effects().is_empty());
+    assert!(screen(&mut app, 120, 30).contains("No comment of yours on ACME-5"));
 }
 
 /// The users the fake finds for `name`, as the service hands them back.

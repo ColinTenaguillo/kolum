@@ -169,6 +169,7 @@ const DEFAULTS: &[(Context, &str, Action)] = &[
     (C::Viewer, "o", A::OpenBrowser),
     (C::Viewer, "yu", A::CopyUrl),
     (C::Detail, "i", A::Comment),
+    (C::Detail, "I", A::EditComment),
     (C::Detail, "o", A::OpenBrowser),
     (C::Detail, "yy", A::CopyKey),
     (C::Detail, "yu", A::CopyUrl),

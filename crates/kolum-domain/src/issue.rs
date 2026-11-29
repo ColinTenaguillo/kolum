@@ -513,6 +513,10 @@ pub struct Comment {
     /// pull request's review comments); none for a lone comment.
     #[serde(default)]
     pub thread: Option<Thread>,
+    /// The comment as the provider keeps it, when that is Markdown
+    /// (GitHub): an edit starts from it and loses nothing `body` dropped.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 /// What follows the comment that opens a thread.

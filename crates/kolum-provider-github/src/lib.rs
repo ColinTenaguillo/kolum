@@ -559,7 +559,8 @@ impl IssueReader for GithubProvider {
         }
         let data = self.graphql(queries::COMMENTS, json!({ "id": known.content })).await?;
         let node = &data["node"];
-        let reviews = nodes(&node["reviews"]).filter(|r| r["body"].as_str() != Some(""));
+        let sent = |r: &&Value| r["state"] != "PENDING" && r["body"].as_str() != Some("");
+        let reviews = nodes(&node["reviews"]).filter(sent);
         let lone = nodes(&node["comments"]).chain(reviews).filter_map(comment);
         Ok(lone.chain(nodes(&node["reviewThreads"]).filter_map(review_thread)).collect())
     }
@@ -581,6 +582,7 @@ fn comment(c: &Value) -> Option<Comment> {
         body: RichText::from_markdown(c["body"].as_str().unwrap_or("")),
         created: datetime(&c["createdAt"])?,
         thread: None,
+        source: c["body"].as_str().map(String::from),
     })
 }
 
@@ -757,6 +759,15 @@ impl IssueWriter for GithubProvider {
             )
             .await?;
         comment(&data["addComment"]["commentEdge"]["node"])
+            .ok_or_else(|| transport("GitHub sent back an unreadable comment"))
+    }
+
+    async fn edit_comment(&self, _: &IssueKey, id: &str, body: &str) -> Result<Comment> {
+        let kind = self.graphql(queries::KIND, json!({ "id": id })).await?;
+        let kind = kind["node"]["__typename"].as_str().unwrap_or_default();
+        let vars = json!({ "id": id, "body": body });
+        let data = self.graphql(&queries::edit_comment(kind), vars).await?;
+        comment(&data["edited"]["node"])
             .ok_or_else(|| transport("GitHub sent back an unreadable comment"))
     }
 

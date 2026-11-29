@@ -633,6 +633,7 @@ pub fn comment(dto: &CommentDto) -> Option<Comment> {
         body: description(&dto.body),
         created: datetime(&dto.created)?,
         thread: None,
+        source: None,
     })
 }
 

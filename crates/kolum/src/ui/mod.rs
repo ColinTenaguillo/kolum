@@ -58,6 +58,12 @@ pub enum Effect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditPurpose {
     Comment(IssueKey),
+    /// One's own comment `id` of the issue, which read `from` as Markdown.
+    EditComment {
+        key: IssueKey,
+        id: String,
+        from: String,
+    },
     /// The title and the description, as `# Title` then Markdown, edited
     /// from `from`, the same: what moved is sent against it.
     Describe {
@@ -90,6 +96,9 @@ enum AfterRead {
 struct Mentioning {
     key: IssueKey,
     text: kolum_domain::RichText,
+    /// The comment it is the new body of, when it edits one, and the text
+    /// as written.
+    edit: Option<(String, String)>,
     names: Vec<String>,
     /// Named by no one: they go as written.
     left: Vec<String>,
@@ -1271,6 +1280,7 @@ impl App {
     fn first_issue_action(&mut self, action: Action, key: IssueKey) {
         match action {
             Action::Comment => self.edit(EditPurpose::Comment(key)),
+            Action::EditComment => self.edit_own_comment(key),
             Action::Edit => self.describe(key),
             Action::EditField => self.effects.push(Effect::Send(Command::EditableFields(key))),
             Action::Clone => self.clone_issue(key),
@@ -1315,6 +1325,44 @@ impl App {
             }
             Err(e) => self.say(format!("The kinds of link: {e}"), Level::Error),
         }
+    }
+
+    /// `I` in an issue: one's own comment in `$EDITOR`, asked which when
+    /// there are several, replies in threads among them.
+    fn edit_own_comment(&mut self, key: IssueKey) {
+        let read =
+            self.detail.as_ref().and_then(|d| d.loaded.clone()).filter(|d| d.issue.key == key);
+        let (Some(read), Some(me)) = (read, self.me.as_ref().map(|u| &u.id)) else {
+            return self.say(format!("{key} is still being read: `I` once it is"), Level::Info);
+        };
+        let mut mine = vec![];
+        for c in &read.comments {
+            mine.push(c.clone());
+            mine.extend(c.thread.iter().flat_map(|t| t.replies.clone()));
+        }
+        mine.retain(|c| &c.author.id == me);
+        mine.sort_by_key(|c| std::cmp::Reverse(c.created));
+        match mine.len() {
+            0 => self.say(format!("No comment of yours on {key}"), Level::Info),
+            1 => self.edit_comment(key, &mine[0]),
+            _ => {
+                let source = sources::OwnComments { key, comments: mine };
+                self.open_picker(Box::new(Picker::new(source, self.waker.clone())));
+            }
+        }
+    }
+
+    /// The comment in `$EDITOR`, as the provider keeps it when that is
+    /// Markdown, above the line that says what it is.
+    fn edit_comment(&mut self, key: IssueKey, comment: &kolum_domain::Comment) {
+        let kept = comment.source.clone();
+        let from = kept.unwrap_or_else(|| comment.body.to_markdown()).trim().to_string();
+        let flattened = if comment.body.lossy && comment.source.is_none() { LOSSY } else { "" };
+        let text = format!(
+            "{from}\n\n{MARKER} your comment on {key}, in Markdown above this line. {flattened}Empty or unchanged leaves it as it is. -->\n"
+        );
+        let purpose = EditPurpose::EditComment { key, id: comment.id.clone(), from };
+        self.effects.push(Effect::Edit { purpose, text });
     }
 
     /// The links of the issue that can be removed.
@@ -1837,7 +1885,10 @@ impl App {
             Err(e) => return self.say(format!("$EDITOR: {e}"), Level::Error),
         };
         match purpose {
-            EditPurpose::Comment(key) => self.comment(key, &text),
+            EditPurpose::Comment(key) => self.comment(key, &text, None),
+            EditPurpose::EditComment { key, id, from } => {
+                self.edited_comment(key, id, &from, &text)
+            }
             EditPurpose::Create { project, kind } => {
                 self.send_new(kolum_app::new_issue(project, kind, &text))
             }
@@ -1846,15 +1897,25 @@ impl App {
         }
     }
 
-    /// A comment back from `$EDITOR`; an empty one cancels. Its `@names`
-    /// are found first, one after the other.
-    fn comment(&mut self, key: IssueKey, text: &str) {
+    /// One's own comment back from `$EDITOR`: emptied or unchanged, left
+    /// as it was.
+    fn edited_comment(&mut self, key: IssueKey, id: String, from: &str, text: &str) {
+        if text.is_empty() || text == from {
+            return self.say(format!("Your comment on {key} left as it was"), Level::Info);
+        }
+        self.comment(key, text, Some((id, text.to_string())))
+    }
+
+    /// A comment back from `$EDITOR`, new or `edit`; an empty one cancels.
+    /// Its `@names` are found first, one after the other.
+    fn comment(&mut self, key: IssueKey, text: &str, edit: Option<(String, String)>) {
         if text.is_empty() {
             return self.say("Nothing written: no comment", Level::Info);
         }
         let text = kolum_domain::RichText::from_markdown(text);
         let names = if self.mentions { kolum_app::mentioned(&text) } else { vec![] };
-        self.mentioning = Some(Mentioning { key, text, names, left: vec![], choosing: false });
+        let left = vec![];
+        self.mentioning = Some(Mentioning { key, text, edit, names, left, choosing: false });
         self.next_mention();
     }
 
@@ -1871,8 +1932,17 @@ impl App {
         } else {
             format!(", {} left as text", left.join(", "))
         };
-        self.say(format!("Commenting on {}…{left}", m.key), Level::Info);
-        self.write(vec![kolum_app::comment_write(m.key, m.text)]);
+        let Some((id, written)) = m.edit else {
+            self.say(format!("Commenting on {}…{left}", m.key), Level::Info);
+            self.write(vec![kolum_app::comment_write(m.key, m.text)]);
+            return;
+        };
+        self.say(format!("Editing your comment on {}…{left}", m.key), Level::Info);
+        // As written, unless a mention changed it: Markdown read and written
+        // again drops what RichText has no place for (HTML, task boxes).
+        let as_written = m.text == kolum_domain::RichText::from_markdown(&written);
+        let body = if as_written { written } else { m.text.to_markdown() };
+        self.write(vec![kolum_app::comment_edit_write(m.key, id, body)]);
     }
 
     /// Whom the name being found may be: the one called so, or a choice.
@@ -2353,6 +2423,7 @@ impl App {
                 self.say(format!("{key}: the link to {other} removed"), Level::Info);
                 self.write(vec![kolum_app::unlink_write(key, id)]);
             }
+            Pick::EditComment { key, comment } => self.edit_comment(key, &comment),
         }
     }
 

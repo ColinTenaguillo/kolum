@@ -74,8 +74,13 @@ async fn writes_change_what_reads_return() {
     p.assign(&key, None).await.unwrap();
     assert!(p.issue(&key).await.unwrap().assignee.is_none());
 
-    p.comment(&key, RichText::from_markdown("hi")).await.unwrap();
+    let hi = p.comment(&key, RichText::from_markdown("hi")).await.unwrap();
     assert_eq!(p.comments(&key).await.unwrap().len(), 1);
+    let edited = p.edit_comment(&key, &hi.id, "*hello*").await.unwrap();
+    assert_eq!((edited.id.as_str(), edited.created), (hi.id.as_str(), hi.created));
+    assert_eq!(p.comments(&key).await.unwrap()[0].body.plain_text(), "hello");
+    let gone = p.edit_comment(&key, "nope", "").await;
+    assert!(matches!(gone, Err(DomainError::NotFound(_))), "{gone:?}");
 
     let clone = p.clone_issue(&key).await.unwrap();
     assert!(clone.title.starts_with("CLONE - "));

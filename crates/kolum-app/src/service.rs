@@ -471,6 +471,7 @@ async fn send_write(
         Write::TransitionTo { id, to } => transition(provider, key, id, Some(to)).await,
         Write::Assign(user) => provider.assign(key, user.as_ref()).await,
         Write::Comment(body) => provider.comment(key, body).await.map(|_| ()),
+        Write::EditComment { id, body } => provider.edit_comment(key, &id, &body).await.map(|_| ()),
         Write::Update(update) => provider.update(key, update).await,
         Write::Rank(rank) => provider.rank(key, &rank).await,
         Write::Link(link) => provider.link(key, &link).await,
@@ -1376,6 +1377,15 @@ mod tests {
         let hi = Write::Comment(kolum_domain::RichText::from_markdown("hi"));
         service.send(Command::Write { op: 2, key: key.clone(), write: hi });
         assert!(matches!(events.within().await, Some(Event::Written { op: 2, .. })));
+        // The fake names a comment by its issue and its place.
+        let body = "hello".to_string();
+        let hello = Write::EditComment { id: "ACME-9-c0".into(), body };
+        service.send(Command::Write { op: 4, key: key.clone(), write: hello });
+        assert!(matches!(events.within().await, Some(Event::Written { op: 4, .. })));
+        let gone = Write::EditComment { id: "nope".into(), body: Default::default() };
+        service.send(Command::Write { op: 5, key: key.clone(), write: gone });
+        let failed = events.within().await;
+        assert!(matches!(failed, Some(Event::WriteFailed { op: 5, .. })), "{failed:?}");
         let nobody = Write::Assign(Some(kolum_domain::UserId::new("nobody")));
         service.send(Command::Write { op: 3, key, write: nobody });
         let Some(Event::WriteFailed { op: 3, error: DomainError::NotFound(_), .. }) =

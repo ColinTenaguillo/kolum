@@ -261,6 +261,7 @@ impl FakeProvider {
                 body: RichText::from_markdown(body),
                 created: created_at(n) + Duration::hours(i as i64 + 1),
                 thread: None,
+                source: None,
             });
         }
         let activity = issues
@@ -624,9 +625,21 @@ impl IssueWriter for FakeProvider {
             body,
             created: OffsetDateTime::now_utc(),
             thread: None,
+            source: None,
         };
         list.push(comment.clone());
         Ok(comment)
+    }
+
+    async fn edit_comment(&self, key: &IssueKey, id: &str, body: &str) -> Result<Comment> {
+        let mut state = self.state();
+        let list = state.comments.entry(key.clone()).or_default();
+        let comment = list
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| DomainError::NotFound(format!("comment {id} of {key}")))?;
+        comment.body = RichText::from_markdown(body);
+        Ok(comment.clone())
     }
 
     async fn update(&self, key: &IssueKey, update: IssueUpdate) -> Result<()> {

@@ -73,13 +73,28 @@ impl JiraProvider {
         self.settings.board.map(|b| BoardId::new(b.to_string()))
     }
 
-    /// Rich text as this Jira takes it: ADF on Cloud. Data Center wants
-    /// wiki markup, which kolum does not write yet; Markdown reads close.
+    /// Rich text as this Jira takes it: ADF on Cloud, wiki markup on Data
+    /// Center.
     fn rich(&self, rt: &RichText) -> serde_json::Value {
         match self.settings.flavor {
             JiraFlavor::Cloud => adf::from_rich_text(rt),
             JiraFlavor::DataCenter => json!(wiki::from_rich_text(rt)),
         }
+    }
+
+    /// A comment sent to `path`, a new one or an edit, and the comment
+    /// Jira sends back.
+    async fn send_comment(
+        &self,
+        method: Method,
+        path: &str,
+        payload: &serde_json::Value,
+    ) -> Result<Comment> {
+        let dto = self.client.send(method, path, payload).await?;
+        let dto: CommentDto =
+            serde_json::from_value(dto).map_err(|e| DomainError::Transport(e.to_string()))?;
+        map::comment(&dto)
+            .ok_or_else(|| DomainError::Transport("Jira sent back an unreadable comment".into()))
     }
 
     /// How this Jira names a user: Cloud by account id, Data Center by
@@ -588,15 +603,21 @@ impl IssueWriter for JiraProvider {
     }
 
     async fn comment(&self, key: &IssueKey, body: RichText) -> Result<Comment> {
-        let body = json!({ "body": self.rich(&body) });
-        let dto = self
-            .client
-            .send(Method::POST, &format!("{}/issue/{key}/comment", self.api()), &body)
-            .await?;
-        let dto: CommentDto =
-            serde_json::from_value(dto).map_err(|e| DomainError::Transport(e.to_string()))?;
-        map::comment(&dto)
-            .ok_or_else(|| DomainError::Transport("Jira sent back an unreadable comment".into()))
+        let payload = json!({ "body": self.rich(&body) });
+        self.send_comment(Method::POST, &format!("{}/issue/{key}/comment", self.api()), &payload)
+            .await
+    }
+
+    /// Whom the comment is shown to is read first and sent again: an
+    /// update without it may show a restricted comment to everyone.
+    async fn edit_comment(&self, key: &IssueKey, id: &str, body: &str) -> Result<Comment> {
+        let path = format!("{}/issue/{key}/comment/{id}", self.api());
+        let now: serde_json::Value = self.client.get(&path, &[]).await?;
+        let mut payload = json!({ "body": self.rich(&RichText::from_markdown(body)) });
+        if let Some(visibility) = now.get("visibility").filter(|v| !v.is_null()) {
+            payload["visibility"] = visibility.clone();
+        }
+        self.send_comment(Method::PUT, &path, &payload).await
     }
 
     async fn update(&self, key: &IssueKey, update: IssueUpdate) -> Result<()> {

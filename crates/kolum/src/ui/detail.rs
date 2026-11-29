@@ -902,6 +902,7 @@ mod tests {
             body: RichText::from_markdown(body),
             created: issue.created + time::Duration::hours(hour),
             thread: None,
+            source: None,
         };
         let reply = say("r", "Bob", reply, 2);
         let on = Some("src/picker.rs:12".into());

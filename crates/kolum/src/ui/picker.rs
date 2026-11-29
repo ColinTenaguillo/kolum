@@ -73,6 +73,11 @@ pub enum Pick {
         id: kolum_domain::LinkId,
         other: kolum_domain::IssueKey,
     },
+    /// One's own comment on the issue, to edit in `$EDITOR`.
+    EditComment {
+        key: kolum_domain::IssueKey,
+        comment: kolum_domain::Comment,
+    },
 }
 
 pub trait PickerSource: 'static {

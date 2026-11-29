@@ -209,6 +209,7 @@ issues for one action, `Ctrl-Space` switches between local and remote,
 | `J` `K` | Move the card down or up its column, within its swimlane |
 | `Space a` `Space A` | Assign · assign to me |
 | `i` · `e` | Comment · edit the title and description, in `$EDITOR` as Markdown |
+| `I` | In an issue: edit one of your comments in `$EDITOR`, picked among them when there are several |
 | `E` (issue view) | Edit any field the issue lets you set, each its own way |
 | `Space l` · `Space L` (issue view) | Link the issue to another: a relation, then the issue, by key or search · remove one of its links (Jira) |
 | `c` · `C` | Create an issue in `$EDITOR` · clone the card |

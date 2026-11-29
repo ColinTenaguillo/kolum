@@ -30,6 +30,12 @@ fn answer(query: &str, variables: &Value) -> &'static str {
         _ if has("items(first") => fixture!("items.json"),
         _ if has("addProjectV2DraftIssue") => fixture!("add_draft.json"),
         _ if has("addComment") => fixture!("add_comment.json"),
+        _ if has("edited:") => fixture!("edited_comment.json"),
+        _ if query == queries::KIND => match variables["id"].as_str() {
+            Some("IC_1") => r#"{"data":{"node":{"__typename":"IssueComment"}}}"#,
+            Some("review") => r#"{"data":{"node":{"__typename":"PullRequestReview"}}}"#,
+            _ => r#"{"data":{"node":{"__typename":"PullRequestReviewComment"}}}"#,
+        },
         _ if has("mutation") => fixture!("ok.json"),
         _ if has("comments(first") => fixture!("comments.json"),
         _ if has("type: ISSUE") => fixture!("search.json"),
@@ -220,6 +226,10 @@ async fn an_issue_reads_again_by_its_item_and_its_comments_by_its_content() {
     assert!(p.comments(&IssueKey::parse("draft-ccc333")).await.unwrap().is_empty());
     assert!(p.activity(&key).await.unwrap().is_empty());
     assert!(comments[0].thread.is_none(), "an issue comment opens no thread");
+    assert_eq!(comments[0].source.as_deref(), Some("Seen with `--release` too."), "as written");
+    // An author is named by the id `me` has, not by the login.
+    assert_eq!(comments[0].author.id.as_str(), "U_ana");
+    assert!(queries::COMMENTS.matches("... on User { id").count() >= 4, "every author asks its id");
     // A review's text is a lone comment, an empty one none. A review
     // thread is its first comment, the others its replies, a reply not
     // sent yet left out; one whose first comment is unreadable or gone is
@@ -301,6 +311,35 @@ async fn writes_are_the_mutations_github_expects() {
     assert_eq!(vars(4), json!({ "id": "I_42", "title": "Faster picker", "body": null }));
     assert!(mutations[5]["query"].as_str().unwrap().contains("updateProjectV2DraftIssue"));
     assert!(mutations[6]["query"].as_str().unwrap().contains("updatePullRequest"));
+}
+
+/// Each kind of comment has its own mutation: an issue's or a PR's own,
+/// a line comment of a review, a review's text; the kind is asked of
+/// GitHub, an id does not always say it. The Markdown goes as written.
+#[tokio::test]
+async fn a_comment_is_edited_by_the_mutation_of_its_kind() {
+    let gh = fake_github(200, None).await;
+    let (p, _) = loaded(&gh).await;
+    let key = IssueKey::parse("kolum#42");
+    let body = "Seen with `--release` **too**.\n<details>log</details>\n- [ ] retry";
+    let edited = p.edit_comment(&key, "IC_1", body).await.unwrap();
+    assert_eq!(
+        (edited.id.as_str(), edited.body.plain_text()),
+        ("IC_1", "Seen with --release too.".into())
+    );
+    p.edit_comment(&key, "MDI0OlB1bGxSZXF1ZXN0UmV2aWV3Q29tbWVudDE=", body).await.unwrap();
+    p.edit_comment(&key, "review", body).await.unwrap();
+    let seen = gh.seen.lock().unwrap();
+    let edits: Vec<_> =
+        seen.iter().filter(|r| r["query"].as_str().unwrap().contains("edited:")).collect();
+    let mutation = |i: usize| edits[i]["query"].as_str().unwrap().to_string();
+    assert!(mutation(0).contains("updateIssueComment(input: { id: $id, body: $body })"));
+    assert!(
+        mutation(1)
+            .contains("updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id")
+    );
+    assert!(mutation(2).contains("updatePullRequestReview(input: { pullRequestReviewId: $id"));
+    assert_eq!(edits[0]["variables"], json!({ "id": "IC_1", "body": body }));
 }
 
 #[tokio::test]

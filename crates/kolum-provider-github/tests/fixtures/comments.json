@@ -110,6 +110,13 @@
             "author": { "id": "U_ana", "login": "anasilva", "name": "", "avatarUrl": null },
             "body": "",
             "createdAt": "2026-10-07T10:00:00Z"
+          },
+          {
+            "id": "PRR_3",
+            "author": { "id": "U_me", "login": "me", "name": "", "avatarUrl": null },
+            "body": "Draft review, not submitted",
+            "createdAt": "2026-10-08T10:00:00Z",
+            "state": "PENDING"
           }
         ]
       }

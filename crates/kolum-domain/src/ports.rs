@@ -167,6 +167,8 @@ pub trait IssueWriter: Send + Sync {
     /// `None` unassigns.
     async fn assign(&self, key: &IssueKey, user: Option<&UserId>) -> Result<()>;
     async fn comment(&self, key: &IssueKey, body: RichText) -> Result<Comment>;
+    /// The comment `id` of the issue, its body made the Markdown `body`.
+    async fn edit_comment(&self, key: &IssueKey, id: &str, body: &str) -> Result<Comment>;
     async fn update(&self, key: &IssueKey, update: IssueUpdate) -> Result<()>;
     async fn create(&self, issue: NewIssue) -> Result<Issue>;
     async fn clone_issue(&self, key: &IssueKey) -> Result<Issue>;
