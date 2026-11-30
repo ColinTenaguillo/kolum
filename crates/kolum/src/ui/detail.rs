@@ -548,17 +548,25 @@ fn comment_lines(c: &kolum_domain::Comment, theme: &Theme, cols: u16) -> Vec<Lin
     lines.extend(rich::lines(&c.body, theme, cols));
     let Some(thread) = &c.thread else { return lines };
     lines[0].spans.extend(thread_tag(thread, theme));
-    let replies: Vec<Line<'static>> = if thread.resolved {
+    let replies: Vec<Vec<Line<'static>>> = if thread.resolved {
         let n = thread.replies.len();
         let folded = format!("{n} repl{}", if n == 1 { "y" } else { "ies" });
-        (n > 0).then(|| Line::styled(folded, theme.muted)).into_iter().collect()
+        (n > 0).then(|| vec![Line::styled(folded, theme.muted)]).into_iter().collect()
     } else {
         let cols = cols.saturating_sub(2);
-        thread.replies.iter().flat_map(|r| comment_lines(r, theme, cols)).collect()
+        thread.replies.iter().map(|r| comment_lines(r, theme, cols)).collect()
     };
-    let gutter = Span::styled("│ ", Style::new().fg(theme.border));
+    let border = Style::new().fg(theme.border);
+    let gutter = Span::styled("│ ", border);
     let cols = usize::from(cols.saturating_sub(2));
-    lines.extend(rich::indent(replies, gutter.clone(), gutter, cols));
+    for reply in replies {
+        let mut reply = rich::indent(reply, gutter.clone(), gutter.clone(), cols);
+        // Each reply closes on a rounded corner, so where one ends shows.
+        if let Some(last) = reply.last_mut() {
+            last.spans[0] = Span::styled("╰ ", border);
+        }
+        lines.extend(reply);
+    }
     lines
 }
 
@@ -936,8 +944,19 @@ mod tests {
         );
         assert_eq!(lines[1], "Why?");
         assert!(lines[2].starts_with("│ Bob"), "{lines:?}");
-        assert_eq!(lines[3], "│ To keep the borrow short.");
+        assert_eq!(lines[3], "╰ To keep the borrow short.", "a rounded corner ends the reply");
         assert_eq!(lines.len(), 4, "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn each_reply_ends_on_its_own_corner() {
+        let mut detail = thread_detail(false, "Yes.").await;
+        let thread = detail.comments[0].thread.as_mut().unwrap();
+        thread.replies.push(thread.replies[0].clone());
+        let lines: Vec<String> =
+            activity(&detail, Tab::Comments, &theme(), 60).iter().map(|l| l.to_string()).collect();
+        let gutters: Vec<&str> = lines[2..].iter().map(|l| &l[..l.find(' ').unwrap()]).collect();
+        assert_eq!(gutters, ["│", "╰", "│", "╰"], "{lines:?}");
     }
 
     #[tokio::test]
@@ -945,7 +964,7 @@ mod tests {
         let lines = with_thread(true, "To keep the borrow short.").await;
         assert!(lines[0].ends_with("on src/picker.rs:12 · resolved"), "{lines:?}");
         assert_eq!(lines[1], "Why?");
-        assert_eq!(lines[2], "│ 1 reply");
+        assert_eq!(lines[2], "╰ 1 reply");
         assert_eq!(lines.len(), 3, "{lines:?}");
     }
 
@@ -953,7 +972,9 @@ mod tests {
     async fn a_long_reply_keeps_its_gutter_on_every_line() {
         let lines = with_thread(false, &"word ".repeat(40)).await;
         let reply = &lines[3..];
-        assert!(reply.len() > 1 && reply.iter().all(|l| l.starts_with("│ word")), "{lines:?}");
+        let (last, rest) = reply.split_last().unwrap();
+        assert!(!rest.is_empty() && rest.iter().all(|l| l.starts_with("│ word")), "{lines:?}");
+        assert!(last.starts_with("╰ word"), "{lines:?}");
         assert!(reply.iter().all(|l| crate::ui::text::width(l) <= 60), "{lines:?}");
     }
 
