@@ -467,7 +467,7 @@ impl IssueReader for JiraProvider {
         let query = [("orderBy", "created".to_string()), ("maxResults", PAGE.to_string())];
         let page: CommentPage =
             self.client.get(&format!("{}/issue/{key}/comment", self.api()), &query).await?;
-        Ok(page.comments.iter().filter_map(map::comment).collect())
+        Ok(map::comments(&page.comments))
     }
 
     /// `BULK_FETCH_MAX` at a time, in turns, each handed on as it comes.
@@ -801,7 +801,7 @@ fn in_full(bulk: &BulkIssue, ctx: &Ctx) -> Result<IssueInFull> {
     let histories = bulk.changelog.as_ref().map_or(&[][..], |c| &c.histories[..]);
     Ok(IssueInFull {
         issue: map::issue(&bulk.issue, ctx)?,
-        comments: comments.filter_map(|c| map::comment(&c)).collect(),
+        comments: map::comments(&comments.collect::<Vec<_>>()),
         activity: histories.iter().filter_map(map::activity).collect(),
     })
 }

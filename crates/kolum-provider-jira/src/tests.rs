@@ -968,6 +968,12 @@ async fn the_provider_reads_an_issue_its_comments_and_history() {
     let comments = p.comments(&key).await.unwrap();
     assert_eq!(comments[0].body.plain_text(), "I can reproduce with MFA on.");
     assert_eq!(comments[1].author.display_name, "Someone", "a deleted author");
+    let ids = |c: &[Comment]| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&comments), ["10001", "10002", "10005"], "a reply whose parent is gone stays");
+    let thread = comments[0].thread.as_ref().expect("10001 opens a thread");
+    assert_eq!(ids(&thread.replies), ["10003", "10004"], "a reply to a reply joins the thread");
+    assert_eq!((thread.on.as_deref(), thread.resolved), (None, false));
+    assert_eq!(comments[2].thread, None);
     let history = p.activity(&key).await.unwrap();
     assert_eq!(history[0].changes[0].to.as_deref(), Some("In Progress"));
     assert_eq!(history.len(), 2);
@@ -1433,4 +1439,23 @@ async fn links_are_made_either_way_round_and_removed_by_their_id() {
     assert_eq!(bodies, [body("ACME-5", "ACME-34"), body("ACME-34", "ACME-5")]);
     let removed = |r: &&String| r.starts_with("DELETE /rest/api/3/issueLink/10001\n\n");
     assert!(seen.iter().any(|r| removed(&r)), "with no body: {seen:?}");
+}
+
+#[test]
+fn comments_whose_parents_loop_are_all_kept() {
+    let dto = |id: &str, parent: Option<u64>| CommentDto {
+        id: id.into(),
+        author: None,
+        body: json!({ "type": "doc", "version": 1, "content": [] }),
+        created: "2026-09-03T08:00:00.000+0000".into(),
+        parent_id: parent,
+    };
+    let read = map::comments(&[dto("1", Some(2)), dto("2", Some(1)), dto("3", Some(1))]);
+    let mut ids: Vec<&str> = read
+        .iter()
+        .flat_map(|c| std::iter::once(c).chain(c.thread.iter().flat_map(|t| &t.replies)))
+        .map(|c| c.id.as_str())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["1", "2", "3"], "each comment once, none lost");
 }

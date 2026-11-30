@@ -7,7 +7,7 @@ use crate::{adf, jql, wiki};
 use kolum_domain::*;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use time::OffsetDateTime;
 
 /// Which custom fields hold the estimate, the sprint and the old epic
@@ -635,6 +635,53 @@ pub fn comment(dto: &CommentDto) -> Option<Comment> {
         thread: None,
         source: None,
     })
+}
+
+/// The readable comments of a page, each reply under the comment that opens
+/// its thread, even a reply to a reply; one whose parent is not on the page
+/// stays on its own.
+pub fn comments<'a>(dtos: impl IntoIterator<Item = &'a CommentDto>) -> Vec<Comment> {
+    let read: Vec<(Comment, Option<String>)> = dtos
+        .into_iter()
+        .filter_map(|d| Some((comment(d)?, d.parent_id.map(|p| p.to_string()))))
+        .collect();
+    let on_page: BTreeSet<&str> = read.iter().map(|(c, _)| c.id.as_str()).collect();
+    let parent: BTreeMap<&str, &str> = read
+        .iter()
+        .filter_map(|(c, p)| Some((c.id.as_str(), p.as_deref().filter(|p| on_page.contains(p))?)))
+        .collect();
+    let roots: Vec<String> = read.iter().map(|(c, _)| thread_root(&parent, &c.id).into()).collect();
+    gather(read.into_iter().map(|(c, _)| c).zip(roots))
+}
+
+/// The comment that opens the thread `id` is in. Bounded: a loop of
+/// parents, which Jira should never send, ends.
+fn thread_root<'a>(parent: &BTreeMap<&'a str, &'a str>, mut id: &'a str) -> &'a str {
+    for _ in 0..parent.len() {
+        match parent.get(id) {
+            Some(p) => id = p,
+            None => break,
+        }
+    }
+    id
+}
+
+/// Each comment with the root of its thread: a root stays in order, the
+/// others go under it; one whose root is not a root goes after.
+fn gather(read: impl Iterator<Item = (Comment, String)>) -> Vec<Comment> {
+    let (opened, replies): (Vec<_>, Vec<_>) = read.partition(|(c, root)| *root == c.id);
+    let mut opened: Vec<Comment> = opened.into_iter().map(|(c, _)| c).collect();
+    for (reply, root) in replies {
+        match opened.iter_mut().find(|c| c.id == root) {
+            Some(c) => c
+                .thread
+                .get_or_insert_with(|| Thread { on: None, resolved: false, replies: vec![] })
+                .replies
+                .push(reply),
+            None => opened.push(reply),
+        }
+    }
+    opened
 }
 
 pub fn activity(dto: &HistoryDto) -> Option<ActivityEntry> {

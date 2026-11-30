@@ -197,6 +197,10 @@ pub struct CommentDto {
     pub author: Option<UserDto>,
     pub body: Value,
     pub created: String,
+    /// The comment this one replies to. Only Cloud's comment endpoint fills
+    /// it, and it is not in Atlassian's docs: bulkfetch and search send null.
+    #[serde(rename = "parentId", default)]
+    pub parent_id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
