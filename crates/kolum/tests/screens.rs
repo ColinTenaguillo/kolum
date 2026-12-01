@@ -526,6 +526,34 @@ async fn gl_opens_a_linked_issue() {
     assert!(screen(&mut app, 150, 20).contains(&said));
 }
 
+/// A linked issue off the board is read when `gl` highlights it, once,
+/// and previewed in full when it lands; the picker stays where it was.
+#[tokio::test]
+async fn gl_previews_a_linked_issue_off_the_board_once_read() {
+    let fake = FakeProvider::new();
+    let far = IssueKey::parse("ACME-34");
+    let mut app = App::new(settings(), Arc::new(|| {}));
+    app.take_effects();
+    let mut snapshot = load_board(&fake, None).await.unwrap();
+    snapshot.issues.retain(|i| i.key != far);
+    app.on_event(Event::BoardLoaded { snapshot, fresh: true, request: 1 });
+    paste(&mut app, "ACME-10");
+    app.take_effects();
+    press(&mut app, "gl");
+    settle(&mut app);
+    assert_eq!(app.take_effects(), [Effect::Send(Command::LoadIssue(far.clone()))]);
+    press(&mut app, "<Esc>jk");
+    settle(&mut app);
+    assert!(app.take_effects().is_empty(), "asked once, when first highlighted");
+    let description = fake.issue(&far).await.unwrap().description_or_empty().plain_text();
+    let words: Vec<&str> = description.split_whitespace().take(3).collect();
+    let words = words.join(" ");
+    assert!(!screen(&mut app, 150, 40).contains(&words), "not read yet");
+    detail_of(&mut app, "ACME-34").await;
+    let shown = screen(&mut app, 150, 40);
+    assert!(shown.contains("Linked to ACME-10") && shown.contains(&words), "{shown}");
+}
+
 /// The app as the binary builds it: links read by the provider.
 async fn pasting() -> App {
     let fake = FakeProvider::new();

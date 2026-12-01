@@ -337,6 +337,8 @@ pub struct App {
     /// Waiting on a read of this issue: `e` with none as new as the board's
     /// copy, or a description's save, which reads the issue right before.
     describe_after: Option<(IssueKey, AfterRead)>,
+    /// Read for a picker's preview this session: asked once, even if it fails.
+    previewed: std::collections::HashSet<IssueKey>,
     /// Descriptions not saved, as their read failed: `from` and the text,
     /// which the next `e` on the issue opens.
     drafts: std::collections::HashMap<IssueKey, (String, String)>,
@@ -456,6 +458,7 @@ impl App {
             layouts: Default::default(),
             read: Default::default(),
             describe_after: None,
+            previewed: Default::default(),
             drafts: Default::default(),
             saving: Default::default(),
             remote_debounce: settings.remote_debounce,
@@ -661,7 +664,7 @@ impl App {
             Outcome::Unhandled(key) => self.type_key(key),
             Outcome::Pending | Outcome::Dropped => {}
         }
-        self.preview_hovered_theme();
+        self.preview_hovered();
     }
 
     /// A key no binding took, for whichever text field has the focus.
@@ -732,6 +735,9 @@ impl App {
     /// detail shows it: a save shows over it.
     fn issue_loaded(&mut self, detail: std::sync::Arc<IssueDetail>) {
         let waited = self.keep_read(&detail);
+        if let Some(p) = &mut self.picker {
+            p.learn(detail.issue.clone());
+        }
         if self.opening.as_ref().is_some_and(|(s, _)| s.key == detail.issue.key) {
             self.opened(detail);
         } else {
@@ -895,7 +901,7 @@ impl App {
         if let Some(p) = &mut self.picker {
             p.tick();
         }
-        self.preview_hovered_theme();
+        self.preview_hovered();
     }
 
     fn say(&mut self, text: impl Into<String>, level: Level) {
@@ -1372,7 +1378,8 @@ impl App {
         if links.is_empty() {
             return self.say(format!("{key} has no link to remove"), Level::Info);
         }
-        let source = sources::LinkChoice { key, links, remove: true };
+        let issues = self.linked_issues(&links);
+        let source = sources::LinkChoice { key, links, issues, remove: true };
         self.open_picker(Box::new(Picker::new(source, self.waker.clone())));
     }
 
@@ -1390,8 +1397,17 @@ impl App {
         if links.is_empty() {
             return self.say(format!("{key} has no linked or child issue"), Level::Info);
         }
-        let source = sources::LinkChoice { key, links, remove: false };
+        let issues = self.linked_issues(&links);
+        let source = sources::LinkChoice { key, links, issues, remove: false };
         self.open_picker(Box::new(Picker::new(source, self.waker.clone())));
+    }
+
+    /// The issues these links lead to, as whole as at hand, to preview.
+    fn linked_issues(&self, links: &[kolum_domain::IssueLink]) -> Vec<kolum_domain::Issue> {
+        let at_hand = |l: &kolum_domain::IssueLink| {
+            self.issue_in_full(&l.issue.key).or_else(|| self.issue(&l.issue.key).cloned())
+        };
+        links.iter().filter_map(at_hand).collect()
     }
 
     fn can_write(&mut self) -> bool {
@@ -2419,6 +2435,8 @@ impl App {
                 self.say(format!("{key} {} {}", link.relation(), link.other), Level::Info);
                 self.write(vec![kolum_app::link_write(key, link, other)]);
             }
+            // Only a hover asks for it: see `preview_hovered`.
+            Pick::Read(_) => {}
             Pick::Unlink { key, id, other } => {
                 self.say(format!("{key}: the link to {other} removed"), Level::Info);
                 self.write(vec![kolum_app::unlink_write(key, id)]);
@@ -2459,10 +2477,14 @@ impl App {
         }
     }
 
-    /// The theme picker shows the highlighted theme at once.
-    fn preview_hovered_theme(&mut self) {
-        if let Some(Pick::Theme(name)) = self.picker.as_ref().and_then(|p| p.hovered()) {
-            self.preview_theme(name);
+    /// The highlighted theme shows at once; a linked issue not at hand is read.
+    fn preview_hovered(&mut self) {
+        match self.picker.as_ref().and_then(|p| p.hovered()) {
+            Some(Pick::Theme(name)) => self.preview_theme(name),
+            Some(Pick::Read(key)) if self.previewed.insert(key.clone()) => {
+                self.effects.push(Effect::Send(Command::LoadIssue(key)));
+            }
+            _ => {}
         }
     }
 

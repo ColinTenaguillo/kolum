@@ -108,48 +108,7 @@ impl PickerSource for IssueSource {
     }
 
     fn preview(&self, issue: &Issue, theme: &Theme, cols: u16) -> Option<Text<'static>> {
-        // The issue view's header, small: the key and the title on a band
-        // of the selection, then the status pill and who has it.
-        let muted = Style::new().fg(theme.muted);
-        let band = |mut spans: Vec<Span<'static>>| {
-            let used: usize = spans.iter().map(|s| super::text::width(&s.content)).sum();
-            spans.push(Span::raw(" ".repeat((cols as usize).saturating_sub(used))));
-            Line::from(spans).style(Style::new().bg(theme.selection))
-        };
-        let mut head = vec![
-            Span::styled(format!(" {}", issue.key), muted),
-            Span::styled(" · ", muted),
-            glyph::kind_span(issue, theme),
-            Span::styled(format!(" {}", issue.kind.name), muted),
-        ];
-        if let Some(p) = &issue.priority {
-            head.extend([
-                Span::styled(" · ", muted),
-                glyph::priority_span(p, theme),
-                Span::styled(format!(" {}", p.name), muted),
-            ]);
-        }
-        let title = super::text::truncate(&issue.title, (cols as usize).saturating_sub(2));
-        let assignee =
-            issue.assignee.as_ref().map_or("Unassigned".into(), |u| u.display_name.clone());
-        let mut status = vec![Span::raw(" ")];
-        status.extend(glyph::status_badge(issue, theme));
-        status.extend([
-            Span::styled(" ⋅ ", muted),
-            Span::styled(assignee, Style::new().add_modifier(Modifier::BOLD)),
-        ]);
-        let mut lines = vec![
-            band(head),
-            band(vec![
-                Span::raw(" "),
-                Span::styled(title, Style::new().fg(theme.fg).add_modifier(Modifier::BOLD)),
-            ]),
-            Line::default(),
-            Line::from(status),
-            Line::default(),
-        ];
-        lines.extend(rich::lines(issue.description_or_empty(), theme, cols));
-        Some(Text::from(lines))
+        Some(issue_preview(issue, theme, cols))
     }
 
     fn act(&self, issues: &[Issue], action: Action) -> Option<Pick> {
@@ -166,6 +125,50 @@ impl PickerSource for IssueSource {
             _ => return None,
         })
     }
+}
+
+fn issue_preview(issue: &Issue, theme: &Theme, cols: u16) -> Text<'static> {
+    // The issue view's header, small: the key and the title on a band
+    // of the selection, then the status pill and who has it.
+    let muted = Style::new().fg(theme.muted);
+    let band = |mut spans: Vec<Span<'static>>| {
+        let used: usize = spans.iter().map(|s| super::text::width(&s.content)).sum();
+        spans.push(Span::raw(" ".repeat((cols as usize).saturating_sub(used))));
+        Line::from(spans).style(Style::new().bg(theme.selection))
+    };
+    let mut head = vec![
+        Span::styled(format!(" {}", issue.key), muted),
+        Span::styled(" · ", muted),
+        glyph::kind_span(issue, theme),
+        Span::styled(format!(" {}", issue.kind.name), muted),
+    ];
+    if let Some(p) = &issue.priority {
+        head.extend([
+            Span::styled(" · ", muted),
+            glyph::priority_span(p, theme),
+            Span::styled(format!(" {}", p.name), muted),
+        ]);
+    }
+    let title = super::text::truncate(&issue.title, (cols as usize).saturating_sub(2));
+    let assignee = issue.assignee.as_ref().map_or("Unassigned".into(), |u| u.display_name.clone());
+    let mut status = vec![Span::raw(" ")];
+    status.extend(glyph::status_badge(issue, theme));
+    status.extend([
+        Span::styled(" ⋅ ", muted),
+        Span::styled(assignee, Style::new().add_modifier(Modifier::BOLD)),
+    ]);
+    let mut lines = vec![
+        band(head),
+        band(vec![
+            Span::raw(" "),
+            Span::styled(title, Style::new().fg(theme.fg).add_modifier(Modifier::BOLD)),
+        ]),
+        Line::default(),
+        Line::from(status),
+        Line::default(),
+    ];
+    lines.extend(rich::lines(issue.description_or_empty(), theme, cols));
+    Text::from(lines)
 }
 
 /// Every action, with the keys it has now.
@@ -505,6 +508,8 @@ impl PickerSource for RelationChoice {
 pub struct LinkChoice {
     pub key: kolum_domain::IssueKey,
     pub links: Vec<kolum_domain::IssueLink>,
+    /// The linked issues at hand, to preview; one read on hover joins them.
+    pub issues: Vec<Issue>,
     pub remove: bool,
 }
 
@@ -522,6 +527,24 @@ impl PickerSource for LinkChoice {
 
     fn haystack(&self, link: &Self::Item) -> String {
         format!("{:<14} {} {}", link.relation, link.issue.key, link.issue.title)
+    }
+
+    fn preview(&self, link: &Self::Item, theme: &Theme, cols: u16) -> Option<Text<'static>> {
+        Some(match self.issues.iter().find(|i| i.key == link.issue.key) {
+            Some(issue) => issue_preview(issue, theme, cols),
+            None => super::detail::ref_line(&link.issue, "", theme).into(),
+        })
+    }
+
+    /// One not at hand is read, to preview it in full.
+    fn hover(&self, link: &Self::Item) -> Option<Pick> {
+        let known = self.issues.iter().any(|i| i.key == link.issue.key);
+        (!known).then(|| Pick::Read(link.issue.key.clone()))
+    }
+
+    fn learn(&mut self, issue: Issue) {
+        self.issues.retain(|i| i.key != issue.key);
+        self.issues.push(issue);
     }
 
     fn act(&self, links: &[Self::Item], action: Action) -> Option<Pick> {
@@ -634,5 +657,38 @@ mod tests {
         let (loud, high) = (named(0, "HIGH"), named(1, "High"));
         let kind = FieldKind::Priority(vec![]);
         assert_eq!(pick(kind, vec![loud, high.clone()], 1), Some(high));
+    }
+
+    async fn acme(key: &str) -> Issue {
+        use kolum_domain::IssueReader;
+        kolum_provider_fake::FakeProvider::new().issue(&IssueKey::parse(key)).await.unwrap()
+    }
+
+    fn preview_of(source: &LinkChoice, link: &kolum_domain::IssueLink) -> String {
+        let text = source.preview(link, &crate::ui::test_support::theme(), 60).unwrap();
+        text.lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// A linked issue at hand previews as in the issue picker, its
+    /// description and all; one out of reach, by what the link says of it.
+    #[tokio::test]
+    async fn a_link_previews_the_issue_it_leads_to() {
+        let (near, far) = (acme("ACME-2").await, acme("ACME-3").await);
+        let link = |i: &Issue| kolum_domain::IssueLink {
+            id: None,
+            relation: "blocks".into(),
+            issue: i.as_ref(),
+        };
+        let source = LinkChoice {
+            key: IssueKey::parse("ACME-1"),
+            links: vec![link(&near), link(&far)],
+            issues: vec![near.clone()],
+            remove: false,
+        };
+        let description = near.description_or_empty().plain_text();
+        let first = description.lines().find(|l| !l.trim().is_empty()).unwrap();
+        assert!(preview_of(&source, &link(&near)).contains(first.trim()));
+        let shown = preview_of(&source, &link(&far));
+        assert!(shown.contains(far.key.as_str()) && shown.contains(&far.title), "{shown}");
     }
 }

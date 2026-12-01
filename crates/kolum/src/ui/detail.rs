@@ -507,7 +507,7 @@ fn header(issue: &Issue, theme: &Theme, cols: u16) -> Vec<Line<'static>> {
     ]
 }
 
-fn ref_line(r: &IssueRef, relation: &str, theme: &Theme) -> Line<'static> {
+pub(super) fn ref_line(r: &IssueRef, relation: &str, theme: &Theme) -> Line<'static> {
     let mut spans = vec![];
     if !relation.is_empty() {
         spans.push(Span::styled(format!("{relation:<14} "), Style::new().fg(theme.muted)));

@@ -73,6 +73,8 @@ pub enum Pick {
         id: kolum_domain::LinkId,
         other: kolum_domain::IssueKey,
     },
+    /// Read this issue in full, to preview it.
+    Read(kolum_domain::IssueKey),
     /// One's own comment on the issue, to edit in `$EDITOR`.
     EditComment {
         key: kolum_domain::IssueKey,
@@ -115,6 +117,8 @@ pub trait PickerSource: 'static {
     }
     /// The provider's answer to the latest remote query.
     fn receive(&mut self, _issues: Vec<kolum_domain::Issue>) {}
+    /// An issue just read in full, for the preview.
+    fn learn(&mut self, _issue: kolum_domain::Issue) {}
 }
 
 /// A picker of any source, as the app holds it.
@@ -137,6 +141,7 @@ pub trait AnyPicker {
     fn toggle_remote(&mut self) -> Option<bool>;
     fn is_remote(&self) -> bool;
     fn receive(&mut self, issues: Vec<kolum_domain::Issue>);
+    fn learn(&mut self, issue: kolum_domain::Issue);
     /// A remote search is under way, or about to go out.
     fn set_loading(&mut self, loading: bool);
     fn is_loading(&self) -> bool;
@@ -394,6 +399,10 @@ impl<S: PickerSource> AnyPicker for Picker<S> {
 
     fn is_remote(&self) -> bool {
         self.remote
+    }
+
+    fn learn(&mut self, issue: kolum_domain::Issue) {
+        self.source.learn(issue);
     }
 
     fn receive(&mut self, issues: Vec<kolum_domain::Issue>) {
