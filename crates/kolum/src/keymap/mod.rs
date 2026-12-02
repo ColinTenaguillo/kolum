@@ -157,6 +157,7 @@ const DEFAULTS: &[(Context, &str, Action)] = &[
     (C::Detail, "gi", A::ViewPictures),
     (C::Detail, "gp", A::OpenParent),
     (C::Detail, "gl", A::OpenLinked),
+    (C::Detail, "gx", A::OpenExternal),
     (C::Detail, "<leader>l", A::AddLink),
     (C::Detail, "<leader>L", A::RemoveLink),
     (C::Detail, "/", A::Filter),

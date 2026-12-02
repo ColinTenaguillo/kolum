@@ -14,6 +14,7 @@ pub mod icon {
     pub const TEXT: &str = "\u{f036}";
     pub const CHILDREN: &str = "\u{f0e8}";
     pub const LINK: &str = "\u{f0c1}";
+    pub const DEVELOPMENT: &str = "\u{e725}";
     pub const ATTACHMENT: &str = "\u{f0c6}";
     pub const COMMENTS: &str = "\u{f0e6}";
     pub const SEARCH: &str = "\u{f002}";

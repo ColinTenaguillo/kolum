@@ -47,6 +47,9 @@ and issues laid out like the web app.
   other field its own way
 - `@name` or `@"first last"` in a comment mentions whoever it names on Jira
   Cloud: the one called exactly that, or the one picked among those found
+- An issue's merge requests, branches, commits and web links, with their
+  state: the GitLab, GitHub and Bitbucket apps' on Jira, the closing pull
+  requests on GitHub
 - Visual mode for grouped actions, swimlanes by epic, assignee or priority
 - Avatars and pictures through the terminal's image protocol (kitty, Ghostty,
   WezTerm, iTerm2, foot), half blocks elsewhere
@@ -171,6 +174,7 @@ The defaults follow vim. Counts work on motions (`3j`, `5G`), sequences wait
 | `Enter` `gd` | Open the issue |
 | `gp` | Open its parent (the epic) |
 | `gl` | In an issue: open one of its linked or child issues |
+| `gx` | In an issue: open one of its merge requests, branches, commits or web links in the browser |
 | `Ctrl-o` · `Ctrl-i` | Back to the view left before, as you left it: an issue at its scroll and tab, or a board with its filter and highlighted card · forward again (`Ctrl-i` is the key `Tab` sends) |
 | `gt` `gT` | In an issue: next or previous activity tab (comments, history, all) |
 | `s` · `ze` | Cycle swimlanes · hide or show empty columns; both remembered |

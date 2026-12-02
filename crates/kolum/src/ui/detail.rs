@@ -7,7 +7,8 @@ use crate::keymap::Action;
 use crate::theme::Theme;
 use kolum_app::IssueDetail;
 use kolum_domain::{
-    Attachment, CustomField, FieldId, FieldLayout, FieldValue, Issue, IssueRef, RichText, UserId,
+    Attachment, CustomField, ExternalKind, ExternalLink, FieldId, FieldLayout, FieldValue, Issue,
+    IssueRef, RichText, StatusCategory, UserId,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -371,6 +372,9 @@ impl DetailView {
         titled(&mut lines, (glyph::icon::CHILDREN, "Child issues"), children, theme);
         let links = issue.links.iter().map(|l| ref_line(&l.issue, &l.relation, theme)).collect();
         titled(&mut lines, (glyph::icon::LINK, "Linked issues"), links, theme);
+        let external = self.loaded.iter().flat_map(|d| d.external_links.iter().flatten());
+        let external = external.map(|l| external_line(l, theme)).collect();
+        titled(&mut lines, (glyph::icon::DEVELOPMENT, "Development"), external, theme);
         let attachments = issue.attachments.iter().map(|a| attachment(a, theme)).collect();
         titled(&mut lines, (glyph::icon::ATTACHMENT, "Attachments"), attachments, theme);
         lines.push(Line::default());
@@ -844,6 +848,35 @@ fn titled(
     lines.extend(body);
 }
 
+/// What a kind of external link is called.
+pub fn external_kind(kind: ExternalKind) -> &'static str {
+    match kind {
+        ExternalKind::PullRequest => "pull request",
+        ExternalKind::Branch => "branch",
+        ExternalKind::Commit => "commit",
+        ExternalKind::Web => "link",
+    }
+}
+
+/// An external link: what it is, its title, then its state, coloured as
+/// a status, and where it comes from, those it has.
+fn external_line(l: &ExternalLink, theme: &Theme) -> Line<'static> {
+    let muted = Style::new().fg(theme.muted);
+    let category = |state: &str| match state {
+        "merged" | "resolved" => Some(StatusCategory::Done),
+        "open" => Some(StatusCategory::Doing),
+        _ => None,
+    };
+    let colour = |state: &str| category(state).map_or(theme.muted, |c| theme.status(c));
+    let state = l.state.iter().map(|s| Span::styled(format!("  {s}"), Style::new().fg(colour(s))));
+    let source = l.source.iter().map(|s| Span::styled(format!("  {s}"), muted));
+    let head = [
+        Span::styled(format!("{:<14} ", external_kind(l.kind)), muted),
+        Span::raw(l.title.clone()),
+    ];
+    Line::from(head.into_iter().chain(state).chain(source).collect::<Vec<_>>())
+}
+
 fn attachment(a: &Attachment, theme: &Theme) -> Line<'static> {
     Line::from(vec![
         Span::styled("▪ ", Style::new().fg(theme.muted)),
@@ -856,6 +889,31 @@ fn attachment(a: &Attachment, theme: &Theme) -> Line<'static> {
 mod tests {
     use super::*;
     use crate::ui::test_support::{find, render, theme};
+
+    /// Each kind by its name, its state coloured as a status would be:
+    /// merged or resolved as done, open as in progress, the rest muted.
+    #[test]
+    fn an_external_link_says_what_it_is_and_colours_its_state() {
+        let theme = theme();
+        let line = |kind, state: Option<&str>| {
+            let link = ExternalLink {
+                url: "https://x.invalid".into(),
+                title: "Retry".into(),
+                kind,
+                state: state.map(String::from),
+                source: None,
+            };
+            external_line(&link, &theme)
+        };
+        let named = |kind| line(kind, None).to_string();
+        assert_eq!(named(ExternalKind::Branch), "branch         Retry");
+        assert_eq!(named(ExternalKind::Commit), "commit         Retry");
+        let colour = |state| line(ExternalKind::PullRequest, Some(state)).spans[2].style.fg;
+        let done = Some(theme.status(StatusCategory::Done));
+        assert_eq!((colour("merged"), colour("resolved")), (done, done));
+        assert_eq!(colour("open"), Some(theme.status(StatusCategory::Doing)));
+        assert_eq!(colour("declined"), Some(theme.muted));
+    }
 
     #[test]
     fn sizes_read_like_a_file_browser() {

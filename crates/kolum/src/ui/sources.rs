@@ -557,6 +557,36 @@ impl PickerSource for LinkChoice {
     }
 }
 
+/// What an issue points at outside the tracker: Enter opens the one
+/// picked in the browser.
+pub struct ExternalChoice {
+    pub key: kolum_domain::IssueKey,
+    pub links: Vec<kolum_domain::ExternalLink>,
+}
+
+impl PickerSource for ExternalChoice {
+    type Item = kolum_domain::ExternalLink;
+
+    fn title(&self) -> String {
+        format!("Development of {}", self.key)
+    }
+
+    fn candidates(&self, _query: &str) -> Vec<Self::Item> {
+        self.links.clone()
+    }
+
+    fn haystack(&self, link: &Self::Item) -> String {
+        let source = link.source.as_deref().unwrap_or_default();
+        format!("{:<14} {} {source}", super::detail::external_kind(link.kind), link.title)
+    }
+
+    fn act(&self, links: &[Self::Item], action: Action) -> Option<Pick> {
+        let link =
+            links.first().filter(|_| matches!(action, Action::Confirm | Action::OpenBrowser))?;
+        Some(Pick::OpenUrl(link.url.clone()))
+    }
+}
+
 /// One's own comments on an issue, newest first, to edit one.
 pub struct OwnComments {
     pub key: kolum_domain::IssueKey,

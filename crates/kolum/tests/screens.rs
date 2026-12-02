@@ -767,9 +767,49 @@ async fn detail_of(app: &mut App, key: &str) {
         activity: fake.activity(&key).await.unwrap(),
         layout: None,
         children: vec![],
-        external_links: None,
+        external_links: Some(fake.external_links(&key).await.unwrap()),
     };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
+}
+
+/// What the issue points at outside the tracker shows under Development,
+/// each with its state and where it comes from; `gx` lists them and Enter
+/// opens the one picked in the browser.
+#[tokio::test]
+async fn gx_opens_what_the_issue_points_at_in_the_browser() {
+    let mut app = loaded().await;
+    paste(&mut app, "ACME-5");
+    press(&mut app, "gx");
+    assert!(screen(&mut app, 150, 20).contains("ACME-5 is still being read: `gx` once it is"));
+    detail_of(&mut app, "ACME-5").await;
+    let shown = screen(&mut app, 150, 80);
+    assert!(shown.contains("Development"), "{shown}");
+    assert!(shown.contains("pull request   Retry the login on 401  merged  GitLab"), "{shown}");
+    assert!(shown.contains("link           Runbook  Wiki"), "{shown}");
+    app.take_effects();
+    press(&mut app, "gx");
+    settle(&mut app);
+    assert!(screen(&mut app, 150, 40).contains("Development of ACME-5"));
+    press(&mut app, "<Esc>j<CR>");
+    let runbook = "https://wiki.kolum.invalid/runbook";
+    assert_eq!(app.take_effects(), [Effect::Open(runbook.into())]);
+    // Opened from a bulk read, which does not read them: not known yet.
+    let fake = FakeProvider::new();
+    let six = IssueKey::parse("ACME-6");
+    let bulk = kolum_domain::IssueInFull {
+        issue: fake.issue(&six).await.unwrap(),
+        comments: vec![],
+        activity: vec![],
+    };
+    app.on_event(Event::ReadIssues(vec![std::sync::Arc::new(IssueDetail::from(bulk))]));
+    paste(&mut app, "ACME-6");
+    press(&mut app, "gx");
+    assert!(screen(&mut app, 150, 20).contains("ACME-6 is still being read: `gx` once it is"));
+    detail_of(&mut app, "ACME-6").await;
+    assert!(!screen(&mut app, 150, 80).contains("Development"), "none, no heading");
+    press(&mut app, "gx");
+    let said = "ACME-6 has no merge request, branch, commit or web link";
+    assert!(screen(&mut app, 150, 20).contains(said));
 }
 
 #[tokio::test]
@@ -838,8 +878,14 @@ async fn a_board_sync_keeps_the_fields_only_the_detail_loaded() {
     press(&mut app, "/ACME-10<CR><CR>");
     let key = IssueKey::parse("ACME-10");
     let issue = fake.issue(&key).await.unwrap();
-    let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let mut snapshot = load_board(&fake, None).await.unwrap();
     for issue in &mut snapshot.issues {
@@ -862,8 +908,14 @@ async fn an_issue_opened_again_starts_from_what_it_last_read() {
     app.on_event(Event::BoardLoaded { snapshot, fresh: true, request: 1 });
     press(&mut app, "/ACME-10<CR><CR>");
     let issue = fake.issue(&IssueKey::parse("ACME-10")).await.unwrap();
-    let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     press(&mut app, "q");
     press(&mut app, "<CR>");
@@ -885,7 +937,14 @@ async fn an_issue_read_on_an_earlier_run_opens_with_its_fields() {
     let issue = fake.issue(&IssueKey::parse("ACME-10")).await.unwrap();
     let comments = fake.comments(&issue.key).await.unwrap();
     assert!(!comments.is_empty());
-    let detail = IssueDetail { issue, comments, activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments,
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::ReadIssues(vec![std::sync::Arc::new(detail)]));
     press(&mut app, "/ACME-10<CR><CR>");
     let shown = screen(&mut app, 140, 60);
@@ -940,8 +999,14 @@ async fn a_board_sync_keeps_the_description_the_detail_loaded() {
     press(&mut app, "/ACME-10<CR><CR>");
     let key = IssueKey::parse("ACME-10");
     let issue = fake.issue(&key).await.unwrap();
-    let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let mut snapshot = load_board(&fake, None).await.unwrap();
     for issue in &mut snapshot.issues {
@@ -964,8 +1029,14 @@ async fn a_board_sync_brings_a_newer_description() {
     let key = IssueKey::parse("ACME-10");
     let issue = fake.issue(&key).await.unwrap();
     let updated = issue.updated;
-    let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let sync = |minutes, description: Option<&str>| {
         let fake = &fake;
@@ -1364,8 +1435,14 @@ async fn a_message_of_waiting_goes_once_it_is_done() {
     press(&mut app, "gp");
     assert!(screen(&mut app, 150, 30).contains("Opening ACME-1…"));
     let issue = fake.issue(&epic).await.unwrap();
-    let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     assert!(!screen(&mut app, 150, 30).contains("Opening ACME-1…"));
 
@@ -2165,8 +2242,14 @@ async fn writes_reach_the_provider_with_no_board() {
     app.on_event(Event::SearchResults { id: 1, result: Ok(vec![issue.clone()]) });
     settle(&mut app);
     press(&mut app, "<CR>");
-    let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     assert_eq!(app.open_issue(), Some(&key));
     app.take_effects();
@@ -2334,7 +2417,14 @@ async fn open_with_comments(comments: Vec<kolum_domain::Comment>) -> App {
     let mut app = loaded().await;
     press(&mut app, "/ACME-5<CR><CR>");
     let issue = fake.issue(&IssueKey::parse("ACME-5")).await.unwrap();
-    let detail = IssueDetail { issue, comments, activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments,
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     app.take_effects();
     app
@@ -2577,8 +2667,14 @@ async fn editing_sends_only_what_changed() {
     assert_eq!(app.take_effects(), [Effect::Send(Command::LoadIssue(key.clone()))]);
     assert!(screen(&mut app, 120, 30).contains("Reading ACME-9…"));
     let issue = FakeProvider::new().issue(&key).await.unwrap();
-    let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let Some(Effect::Edit { purpose, text }) = app.take_effects().pop() else { panic!() };
     assert!(matches!(&purpose, EditPurpose::Describe { key: k, .. } if *k == key), "{purpose:?}");
@@ -2605,8 +2701,14 @@ async fn editing_sends_only_what_changed() {
     app.on_edited(purpose, Ok("# Require SSO per organisation\n\nNew *body*".into()));
     assert_eq!(app.take_effects(), [Effect::Send(Command::LoadIssue(key.clone()))], "read first");
     let issue = FakeProvider::new().issue(&key).await.unwrap();
-    let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let sent = writes(app.take_effects());
     let kolum_app::Write::Update(update) = &sent[0].2 else { panic!() };
@@ -2817,8 +2919,14 @@ async fn the_picker_previews_the_description_read_whole() {
     }
     app.on_event(Event::BoardLoaded { snapshot, fresh: true, request: 1 });
     let issue = fake.issue(&IssueKey::parse("ACME-10")).await.unwrap();
-    let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::ReadIssues(vec![std::sync::Arc::new(detail)]));
     press(&mut app, "<Space>fACME-10");
     settle(&mut app);
@@ -2854,7 +2962,14 @@ async fn a_read_only_provider_is_told_not_tried() {
 }
 
 fn bare(issue: kolum_domain::Issue) -> IssueDetail {
-    IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None }
+    IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    }
 }
 
 /// `e` on the open issue, its read answered, the editor's text changed by
@@ -3414,8 +3529,14 @@ async fn a_search_hit_that_is_not_on_the_board_still_opens() {
     assert_eq!(app.take_effects(), [Effect::Send(Command::LoadIssue(IssueKey::parse("ACME-1")))]);
     assert!(screen(&mut app, 120, 30).contains("Opening ACME-1"));
     let children = kolum_domain::IssueReader::children(&fake, &epic.key).await.unwrap();
-    let detail =
-        IssueDetail { issue: epic, comments: vec![], activity: vec![], layout: None, children, external_links: None };
+    let detail = IssueDetail {
+        issue: epic,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children,
+        external_links: None,
+    };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     assert_eq!(app.open_issue().map(IssueKey::as_str), Some("ACME-1"), "opened once loaded");
     let shown = screen(&mut app, 120, 50);
@@ -3809,8 +3930,14 @@ async fn the_detail_names_the_repository_an_issue_is_in() {
     let mut issue = FakeProvider::new().issue(&IssueKey::parse("ACME-5")).await.unwrap();
     // Read after the board: as new as its copy at least.
     (issue.key, issue.parent, issue.updated) = (key.clone(), None, time::OffsetDateTime::now_utc());
-    let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
+    let detail = IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let shown = screen(&mut app, 150, 40);
     assert!(shown.contains(&format!(" python-language-server · {key}")), "{shown}");

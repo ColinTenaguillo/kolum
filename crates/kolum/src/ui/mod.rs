@@ -1202,6 +1202,7 @@ impl App {
             }
             Action::ViewPictures => self.open_viewer(),
             Action::OpenLinked => self.open_related(),
+            Action::OpenExternal => self.open_external(),
             Action::OpenParent => {
                 let issue = d.issue().clone();
                 self.open_parent(&issue)
@@ -1399,6 +1400,23 @@ impl App {
         }
         let issues = self.linked_issues(&links);
         let source = sources::LinkChoice { key, links, issues, remove: false };
+        self.open_picker(Box::new(Picker::new(source, self.waker.clone())));
+    }
+
+    /// `gx`: what the open issue points at outside the tracker, to open
+    /// one in the browser; still being read until an opening read them.
+    fn open_external(&mut self) {
+        let Some(d) = &self.detail else { return };
+        let key = d.issue().key.clone();
+        let read = d.loaded.as_ref().filter(|r| r.issue.key == key);
+        let Some(links) = read.and_then(|r| r.external_links.clone()) else {
+            return self.say(format!("{key} is still being read: `gx` once it is"), Level::Info);
+        };
+        if links.is_empty() {
+            let none = format!("{key} has no merge request, branch, commit or web link");
+            return self.say(none, Level::Info);
+        }
+        let source = sources::ExternalChoice { key, links };
         self.open_picker(Box::new(Picker::new(source, self.waker.clone())));
     }
 
