@@ -1,0 +1,40 @@
+[
+  {
+    "id": 10000,
+    "self": "https://acme.atlassian.net/rest/api/3/issue/ACME-5/remotelink/10000",
+    "application": { "type": "com.atlassian.confluence", "name": "Confluence" },
+    "relationship": "Wiki Page",
+    "object": {
+      "url": "https://acme.atlassian.net/wiki/spaces/OPS/pages/1/Runbook",
+      "title": "Runbook",
+      "icon": { "url16x16": "https://acme.atlassian.net/wiki/favicon.ico" }
+    }
+  },
+  {
+    "id": 10001,
+    "self": "https://acme.atlassian.net/rest/api/3/issue/ACME-5/remotelink/10001",
+    "globalId": "gitlab=acme/app/merge_requests/12",
+    "object": {
+      "url": "https://gitlab.com/acme/app/-/merge_requests/12",
+      "title": "Merge request !12",
+      "status": { "resolved": true }
+    }
+  },
+  {
+    "id": 10003,
+    "self": "https://acme.atlassian.net/rest/api/3/issue/ACME-5/remotelink/10003",
+    "object": {
+      "url": "file:///Applications/Calculator.app",
+      "title": "Not a web page"
+    }
+  },
+  {
+    "id": 10002,
+    "self": "https://acme.atlassian.net/rest/api/3/issue/ACME-5/remotelink/10002",
+    "object": {
+      "url": "https://status.acme.invalid/incidents/42",
+      "title": "Incident 42",
+      "status": { "resolved": false }
+    }
+  }
+]

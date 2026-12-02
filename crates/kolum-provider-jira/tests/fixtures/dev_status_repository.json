@@ -1,0 +1,27 @@
+{
+  "errors": [],
+  "detail": [
+    {
+      "repositories": [
+        {
+          "name": "acme/app",
+          "url": "https://gitlab.com/acme/app",
+          "commits": [
+            {
+              "id": "4f2a9c1d",
+              "displayId": "4f2a9c1",
+              "authorTimestamp": "2026-11-27T09:00:00.000+0000",
+              "url": "https://gitlab.com/acme/app/-/commit/4f2a9c1d",
+              "author": { "name": "Ana" },
+              "fileCount": 2,
+              "merge": false,
+              "message": "ACME-5 retry the login once on a 401\n\nThe token may have just expired.",
+              "files": []
+            }
+          ]
+        }
+      ],
+      "_instance": { "name": "GitLab", "type": "oAuth-gitlab-jira-connect-gitlab.com" }
+    }
+  ]
+}

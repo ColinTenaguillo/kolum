@@ -567,7 +567,25 @@ fn route(method: &str, target: &str) -> Option<(&'static str, &'static str)> {
             "/rest/api/3/issue/ACME-5" if target.contains("expand=changelog") => {
                 fixture!("issue_changelog.json")
             }
-            "/rest/api/3/issue/ACME-5" => fixture!("issue.json"),
+            "/rest/api/3/issue/ACME-5" | "/rest/api/2/issue/ACME-5" => fixture!("issue.json"),
+            "/rest/api/3/issue/ACME-5/remotelink" | "/rest/api/2/issue/ACME-5/remotelink" => {
+                fixture!("remotelink.json")
+            }
+            "/rest/dev-status/1.0/issue/summary" if target.contains("issueId=10005") => {
+                fixture!("dev_status_summary.json")
+            }
+            // Only the instance type the summary gives, as it gives it, answers.
+            "/rest/dev-status/1.0/issue/detail"
+                if target.contains("applicationType=oAuth-gitlab-jira-connect-gitlab.com&") =>
+            {
+                match target.rsplit("dataType=").next() {
+                    Some("pullrequest") => fixture!("dev_status_pullrequest.json"),
+                    Some("branch") => fixture!("dev_status_branch.json"),
+                    Some("repository") => fixture!("dev_status_repository.json"),
+                    _ => r#"{"errors":[],"detail":[]}"#,
+                }
+            }
+            "/rest/dev-status/1.0/issue/detail" => r#"{"errors":[],"detail":[]}"#,
             "/rest/api/3/issue/ACME-5/comment" => fixture!("comments.json"),
             "/rest/api/3/issue/ACME-5/transitions" => fixture!("transitions.json"),
             "/rest/api/3/issue/ACME-5/editmeta" => fixture!("editmeta.json"),
@@ -1079,6 +1097,74 @@ async fn a_comment_is_edited_in_place_in_each_flavours_format() {
             serde_json::json!({ "body": "It *fails*", "visibility": developers })
         )
     );
+}
+
+/// The links as `(kind, title, state, source)`.
+fn linked(links: &[ExternalLink]) -> Vec<(ExternalKind, &str, Option<&str>, Option<&str>)> {
+    links
+        .iter()
+        .map(|l| (l.kind, l.title.as_str(), l.state.as_deref(), l.source.as_deref()))
+        .collect()
+}
+
+/// What the development panel holds, the GitLab app's merge request,
+/// branch and commit, then the remote links; the merge request the GitLab
+/// integration also left as a remote link shows once, as the panel has it.
+/// One detail call per kind the summary counts, under the instance type it
+/// names, on Cloud and Data Center alike.
+#[tokio::test]
+async fn an_issue_points_at_its_merge_requests_branches_commits_and_web_links() {
+    use ExternalKind::*;
+    let jira = fake_jira(None).await;
+    let key = IssueKey::parse("ACME-5");
+    let links = provider(&jira).external_links(&key).await.unwrap();
+    let gitlab = Some("GitLab");
+    assert_eq!(
+        linked(&links),
+        [
+            (PullRequest, "Retry the login on 401", Some("merged"), gitlab),
+            (Branch, "ACME-5-retry-login", None, gitlab),
+            (Commit, "4f2a9c1 ACME-5 retry the login once on a 401", None, gitlab),
+            (Web, "Runbook", None, Some("Confluence")),
+            (Web, "Incident 42", None, None),
+        ]
+    );
+    assert_eq!(links[0].url, "https://gitlab.com/acme/app/-/merge_requests/12");
+    let seen = jira.seen.lock().unwrap().clone();
+    let details: Vec<&String> = seen.iter().filter(|r| r.contains("issue/detail")).collect();
+    assert_eq!(details.len(), 3, "pull requests, branches, repositories; not builds: {seen:?}");
+    let dc = JiraProvider::new(JiraSettings { flavor: JiraFlavor::DataCenter, ..settings(&jira) });
+    assert_eq!(dc.external_links(&key).await.unwrap(), links, "Data Center the same");
+    let seen = jira.seen.lock().unwrap().clone();
+    assert!(seen.iter().any(|r| r.starts_with("/rest/api/2/issue/ACME-5/remotelink")), "{seen:?}");
+}
+
+/// The titles of ACME-5's links, read from a Jira where requests under
+/// `broken` fail.
+async fn titles_with(broken: &'static str) -> Result<Vec<String>> {
+    let jira = fake_jira_with(None, Some(broken)).await;
+    let links = provider(&jira).external_links(&IssueKey::parse("ACME-5")).await?;
+    Ok(links.into_iter().map(|l| l.title).collect())
+}
+
+/// The development panel's API is undocumented: when it fails, the remote
+/// links alone, the merge request among them as a web link; when the remote
+/// links fail, the panel's alone; one of the panel's calls failing costs
+/// only what it would have brought. Only when both fail is it an error.
+#[tokio::test]
+async fn each_source_of_links_fails_on_its_own() {
+    let remote = ["Runbook", "Merge request !12", "Incident 42"];
+    assert_eq!(titles_with("/rest/dev-status").await.unwrap(), remote);
+    let panel = [
+        "Retry the login on 401",
+        "ACME-5-retry-login",
+        "4f2a9c1 ACME-5 retry the login once on a 401",
+    ];
+    assert_eq!(titles_with("/rest/api/3/issue/ACME-5/remotelink").await.unwrap(), panel);
+    let branch = "/rest/dev-status/1.0/issue/detail?issueId=10005&applicationType=oAuth-gitlab-jira-connect-gitlab.com&dataType=branch";
+    let without_branch = titles_with(branch).await.unwrap();
+    assert_eq!(without_branch[..2], [panel[0], panel[2]], "{without_branch:?}");
+    assert!(titles_with("/rest/").await.is_err(), "nothing answered");
 }
 
 /// Data Center pages a search by offset, on its own API.

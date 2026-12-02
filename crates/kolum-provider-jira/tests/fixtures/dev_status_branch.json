@@ -1,0 +1,19 @@
+{
+  "errors": [],
+  "detail": [
+    {
+      "branches": [
+        {
+          "name": "ACME-5-retry-login",
+          "url": "https://gitlab.com/acme/app/-/tree/ACME-5-retry-login",
+          "createPullRequestUrl": "https://gitlab.com/acme/app/-/merge_requests/new",
+          "repository": { "name": "acme/app", "url": "https://gitlab.com/acme/app" },
+          "lastCommit": { "id": "4f2a9c1d", "displayId": "4f2a9c1", "url": "https://gitlab.com/acme/app/-/commit/4f2a9c1d" }
+        }
+      ],
+      "pullRequests": [],
+      "repositories": [],
+      "_instance": { "name": "GitLab", "type": "oAuth-gitlab-jira-connect-gitlab.com" }
+    }
+  ]
+}

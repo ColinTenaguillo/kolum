@@ -1,0 +1,29 @@
+{
+  "errors": [],
+  "configErrors": [],
+  "summary": {
+    "pullrequest": {
+      "overall": { "count": 1, "lastUpdated": "2026-11-28T10:15:00.000+0000", "stateCount": 1, "state": "MERGED", "open": false },
+      "byInstanceType": { "oAuth-gitlab-jira-connect-gitlab.com": { "count": 1, "name": "GitLab" } }
+    },
+    "branch": {
+      "overall": { "count": 1, "lastUpdated": "2026-11-27T09:00:00.000+0000" },
+      "byInstanceType": {
+        "oAuth-gitlab-jira-connect-gitlab.com": { "count": 1, "name": "GitLab" },
+        "stash": { "count": 0, "name": "Bitbucket Server" }
+      }
+    },
+    "repository": {
+      "overall": { "count": 1, "lastUpdated": "2026-11-27T09:00:00.000+0000" },
+      "byInstanceType": { "oAuth-gitlab-jira-connect-gitlab.com": { "count": 1, "name": "GitLab" } }
+    },
+    "build": {
+      "overall": { "count": 0, "lastUpdated": null },
+      "byInstanceType": {}
+    },
+    "review": {
+      "overall": { "count": 0, "lastUpdated": null },
+      "byInstanceType": { "stash": { "count": 0, "name": "Bitbucket Server" } }
+    }
+  }
+}

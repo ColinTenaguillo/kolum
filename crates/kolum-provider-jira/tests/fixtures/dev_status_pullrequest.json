@@ -1,0 +1,38 @@
+{
+  "errors": [],
+  "detail": [
+    {
+      "pullRequests": [
+        {
+          "id": "!12",
+          "name": "Retry the login on 401",
+          "author": { "name": "Ana" },
+          "commentCount": 2,
+          "source": { "branch": "ACME-5-retry-login", "url": "https://gitlab.com/acme/app/-/tree/ACME-5-retry-login" },
+          "destination": { "branch": "main", "url": "https://gitlab.com/acme/app/-/tree/main" },
+          "reviewers": [],
+          "status": "MERGED",
+          "url": "https://gitlab.com/acme/app/-/merge_requests/12",
+          "lastUpdate": "2026-11-28T10:15:00.000+0000",
+          "repositoryName": "acme/app",
+          "repositoryUrl": "https://gitlab.com/acme/app"
+        },
+        {
+          "id": "!13",
+          "name": "A merge request with no address",
+          "status": "OPEN"
+        }
+      ],
+      "branches": [],
+      "repositories": [],
+      "_instance": {
+        "singleInstance": false,
+        "baseUrl": "https://gitlab.com",
+        "name": "GitLab",
+        "typeName": "GitLab",
+        "id": "gitlab.com",
+        "type": "oAuth-gitlab-jira-connect-gitlab.com"
+      }
+    }
+  ]
+}

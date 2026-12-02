@@ -8,6 +8,7 @@
 mod adf;
 mod client;
 mod dto;
+mod external;
 pub mod jql;
 mod map;
 mod settings;
@@ -27,6 +28,8 @@ use tokio::sync::OnceCell;
 const AGILE: &str = "/rest/agile/1.0";
 const PAGE: u64 = 100;
 const SEARCH_PAGE: u64 = 50;
+/// How long the development panel may hold back an issue's opening.
+const PANEL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// What a card, the picker and the detail need. Custom fields are added
 /// once known; `*all` would also bring every plugin's fields on every card.
 const FIELDS: &str = "summary,issuetype,status,priority,assignee,reporter,labels,parent,subtasks,\
@@ -126,6 +129,35 @@ impl JiraProvider {
 
     fn api(&self) -> &'static str {
         self.settings.flavor.api()
+    }
+
+    /// What the GitLab, GitHub and Bitbucket apps sent Jira about the
+    /// issue: the panel's summary, then a detail call for each app and
+    /// kind it counts. The panel knows an issue by its number only.
+    async fn development(&self, key: &IssueKey) -> Result<Vec<ExternalLink>> {
+        const PANEL: &str = "/rest/dev-status/1.0/issue";
+        let issue: IdOnly = self
+            .client
+            .get(&format!("{}/issue/{key}", self.api()), &[("fields", "id".into())])
+            .await?;
+        let summary: external::Summary =
+            self.client.get(&format!("{PANEL}/summary"), &[("issueId", issue.id.clone())]).await?;
+        let path = format!("{PANEL}/detail");
+        // All at once; one that fails costs only what it would have brought.
+        let details = external::wanted(&summary).into_iter().map(|(instance, kind)| {
+            let query = [
+                ("issueId", issue.id.clone()),
+                ("applicationType", instance),
+                ("dataType", kind.to_string()),
+            ];
+            let path = &path;
+            async move {
+                let detail = self.client.get::<external::Detail>(path, &query).await;
+                detail.inspect_err(|e| tracing::warn!("{kind} of {key}: {e}")).ok()
+            }
+        });
+        let details = futures_util::future::join_all(details).await;
+        Ok(details.iter().flatten().flat_map(external::development).collect())
     }
 
     /// The custom field ids and names, and the priorities' order, read
@@ -391,6 +423,11 @@ struct KeyOnly {
     key: String,
 }
 
+#[derive(serde::Deserialize)]
+struct IdOnly {
+    id: String,
+}
+
 /// The most keys Jira gives in one page of a board.
 const KEY_PAGE: u64 = 1000;
 
@@ -437,6 +474,30 @@ impl IssueReader for JiraProvider {
                 None => return Ok(out),
             }
         }
+    }
+
+    /// The development panel's items, then the remote links, each source
+    /// failing on its own: an error only when neither answers. The panel's
+    /// API is undocumented, and the issue's opening waits on it: it gets
+    /// `PANEL_WAIT`.
+    async fn external_links(&self, key: &IssueKey) -> Result<Vec<ExternalLink>> {
+        let path = format!("{}/issue/{key}/remotelink", self.api());
+        let (remote, development) = tokio::join!(
+            self.client.get::<Vec<external::RemoteLink>>(&path, &[]),
+            tokio::time::timeout(PANEL_WAIT, self.development(key)),
+        );
+        let development =
+            development.unwrap_or_else(|_| Err(DomainError::Transport("no answer in time".into())));
+        let soft = |read: Result<Vec<ExternalLink>>, what: &str| {
+            read.inspect_err(|e| tracing::warn!("{what} of {key}: {e}")).ok()
+        };
+        let remote = soft(remote.map(|r| external::remote(&r)), "the remote links");
+        let development = soft(development, "the development panel");
+        if remote.is_none() && development.is_none() {
+            return Err(DomainError::Transport(format!("no external link of {key} could be read")));
+        }
+        let all = development.into_iter().flatten().chain(remote.into_iter().flatten());
+        Ok(external::shown(all.collect()))
     }
 
     /// Cloud only: Data Center has no GraphQL gateway.
@@ -759,6 +820,7 @@ impl Provider for JiraProvider {
                 Rank,
                 ChangedSince,
                 Links,
+                ExternalLinks,
             ]
             .into_iter()
             // shortcut: Data Center's bulk read is not known; declare it there once one is.
