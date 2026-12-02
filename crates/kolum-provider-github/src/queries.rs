@@ -54,6 +54,10 @@ pub const COMMENTS: &str = r#"query($id: ID!) { node(id: $id) {
       comments(first: 100) { nodes { id author { login ... on User { id } } body createdAt state } } } } }
 } }"#;
 
+/// The pull requests that close an issue, closed ones too.
+pub const CLOSING: &str = r#"query($id: ID!) { node(id: $id) { ... on Issue {
+  closedByPullRequestsReferences(first: 50, includeClosedPrs: true) { nodes { title url state } } } } }"#;
+
 pub const SEARCH: &str = r#"query($q: String!, $after: String) {
   search(query: $q, type: ISSUE, first: 50, after: $after) {
     pageInfo { hasNextPage endCursor }

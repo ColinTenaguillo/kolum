@@ -565,6 +565,17 @@ impl IssueReader for GithubProvider {
         Ok(lone.chain(nodes(&node["reviewThreads"]).filter_map(review_thread)).collect())
     }
 
+    /// The pull requests that close the issue, linked by a closing keyword
+    /// or in its Development box; a pull request or a draft has none.
+    async fn external_links(&self, key: &IssueKey) -> Result<Vec<ExternalLink>> {
+        let known = self.known(key)?;
+        if known.kind == "DraftIssue" {
+            return Ok(vec![]);
+        }
+        let data = self.graphql(queries::CLOSING, json!({ "id": known.content })).await?;
+        Ok(nodes(&data["node"]["closedByPullRequestsReferences"]).filter_map(closing).collect())
+    }
+
     /// Not read yet: GitHub's timeline is its own large query.
     async fn activity(&self, _: &IssueKey) -> Result<Vec<ActivityEntry>> {
         Ok(vec![])
@@ -588,6 +599,17 @@ fn comment(c: &Value) -> Option<Comment> {
 
 /// A connection's `nodes`, none when it is absent (an issue has no
 /// review threads).
+/// A pull request that closes an issue; none when GitHub left it out.
+fn closing(pr: &Value) -> Option<ExternalLink> {
+    Some(ExternalLink {
+        url: pr["url"].as_str()?.into(),
+        title: pr["title"].as_str()?.into(),
+        kind: ExternalKind::PullRequest,
+        state: pr["state"].as_str().map(str::to_lowercase),
+        source: Some("GitHub".into()),
+    })
+}
+
 fn nodes(connection: &Value) -> impl Iterator<Item = &Value> {
     connection["nodes"].as_array().into_iter().flatten()
 }
@@ -874,6 +896,7 @@ impl Provider for GithubProvider {
             Write,
             Images,
             Rank,
+            ExternalLinks,
         ])
     }
 }

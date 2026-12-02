@@ -37,6 +37,7 @@ fn answer(query: &str, variables: &Value) -> &'static str {
             _ => r#"{"data":{"node":{"__typename":"PullRequestReviewComment"}}}"#,
         },
         _ if has("mutation") => fixture!("ok.json"),
+        _ if has("closedByPullRequestsReferences") => fixture!("closing_pull_requests.json"),
         _ if has("comments(first") => fixture!("comments.json"),
         _ if has("type: ISSUE") => fixture!("search.json"),
         _ if has("type: USER") => fixture!("users.json"),
@@ -251,6 +252,33 @@ async fn an_issue_reads_again_by_its_item_and_its_comments_by_its_content() {
     let seen = gh.seen.lock().unwrap();
     assert!(seen.iter().any(|r| r["variables"]["id"] == "PVTI_aaa111"));
     assert!(seen.iter().any(|r| r["variables"]["id"] == "I_42"));
+}
+
+/// An issue points at the pull requests that close it, merged, open or
+/// closed, asked of its content; a draft at none.
+#[tokio::test]
+async fn an_issue_points_at_the_pull_requests_that_close_it() {
+    let gh = fake_github(200, None).await;
+    let (p, _) = loaded(&gh).await;
+    let links = p.external_links(&IssueKey::parse("kolum#42")).await.unwrap();
+    let pr = |title: &str, n, state: &str| ExternalLink {
+        url: format!("https://github.com/acme/kolum/pull/{n}"),
+        title: title.into(),
+        kind: ExternalKind::PullRequest,
+        state: Some(state.into()),
+        source: Some("GitHub".into()),
+    };
+    assert_eq!(
+        links,
+        [
+            pr("Open the picker before its items are read", 43, "merged"),
+            pr("Cache the picker's items", 44, "closed"),
+        ]
+    );
+    let seen = gh.seen.lock().unwrap().clone();
+    let asked = seen.iter().find(|r| r["query"].as_str().unwrap().contains("closedBy")).unwrap();
+    assert_eq!(asked["variables"]["id"], "I_42");
+    assert!(p.external_links(&IssueKey::parse("draft-ccc333")).await.unwrap().is_empty());
 }
 
 #[tokio::test]

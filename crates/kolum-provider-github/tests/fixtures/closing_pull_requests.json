@@ -1,0 +1,21 @@
+{
+  "data": {
+    "node": {
+      "closedByPullRequestsReferences": {
+        "nodes": [
+          {
+            "title": "Open the picker before its items are read",
+            "url": "https://github.com/acme/kolum/pull/43",
+            "state": "MERGED"
+          },
+          {
+            "title": "Cache the picker's items",
+            "url": "https://github.com/acme/kolum/pull/44",
+            "state": "CLOSED"
+          },
+          null
+        ]
+      }
+    }
+  }
+}
