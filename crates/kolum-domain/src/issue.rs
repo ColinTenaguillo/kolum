@@ -155,6 +155,29 @@ pub struct IssueLink {
     pub issue: IssueRef,
 }
 
+/// Something outside the tracker that an issue points at: a merge
+/// request, a branch, a commit, a web page. kolum never opens it itself;
+/// the browser does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalLink {
+    pub url: String,
+    pub title: String,
+    pub kind: ExternalKind,
+    /// As its source says it, lowercased: "open", "merged", "declined",
+    /// "resolved".
+    pub state: Option<String>,
+    /// Where it comes from: "GitLab", "GitHub", "Confluence".
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ExternalKind {
+    PullRequest,
+    Branch,
+    Commit,
+    Web,
+}
+
 /// A kind of link, phrased from either end: Blocks is "blocks" from the
 /// one, "is blocked by" from the other; Relates is "relates to" from both.
 #[derive(Debug, Clone, PartialEq, Eq)]

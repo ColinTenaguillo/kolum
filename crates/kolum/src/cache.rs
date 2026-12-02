@@ -298,6 +298,7 @@ mod tests {
             activity: vec![],
             layout: None,
             children: vec![],
+            external_links: None,
         };
         cache.save_issue(&detail).unwrap();
         assert!(cache.board(Some(&one())).is_some() && cache.issues().len() == 1, "kept");
@@ -368,6 +369,7 @@ mod tests {
             activity: vec![],
             layout: None,
             children: vec![],
+            external_links: None,
         };
         let (recent, old) = (detail(&snapshot.issues[0]), detail(&snapshot.issues[1]));
         let seen = detail(&snapshot.issues[2]);

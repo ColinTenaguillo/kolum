@@ -6,8 +6,8 @@ use crate::board::{Board, BoardSummary};
 use crate::error::Result;
 use crate::ids::{BoardId, IssueKey, LinkId, TransitionId, UserId};
 use crate::issue::{
-    ActivityEntry, Comment, EditableField, FieldLayout, Issue, IssueRef, IssueUpdate, LinkType,
-    NewIssue, NewLink, Sprint, Transition, User,
+    ActivityEntry, Comment, EditableField, ExternalLink, FieldLayout, Issue, IssueRef, IssueUpdate,
+    LinkType, NewIssue, NewLink, Sprint, Transition, User,
 };
 use crate::query::Query;
 use crate::rich_text::RichText;
@@ -53,6 +53,9 @@ pub enum Capability {
     /// A comment's `@name` is made a mention of a user found by that name;
     /// without it, `@name` goes as written (GitHub reads it itself).
     Mentions,
+    /// What an issue points at outside the tracker: merge requests,
+    /// branches, commits, web links.
+    ExternalLinks,
 }
 
 /// An issue with its comments and history, read along with others. On a
@@ -151,6 +154,11 @@ pub trait IssueReader: Send + Sync {
     /// order, when it has a layout to say so.
     async fn field_layout(&self, _key: &IssueKey) -> Result<FieldLayout> {
         Err(crate::DomainError::Unsupported(Capability::CustomFields))
+    }
+
+    /// What the issue points at outside the tracker, once each.
+    async fn external_links(&self, _key: &IssueKey) -> Result<Vec<ExternalLink>> {
+        Err(crate::DomainError::Unsupported(Capability::ExternalLinks))
     }
 }
 

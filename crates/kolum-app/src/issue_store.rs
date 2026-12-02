@@ -17,10 +17,12 @@ pub(crate) type Wanted = Vec<(IssueKey, OffsetDateTime)>;
 /// How whole a read is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadBy {
-    /// An opening's: every comment and change, the children, the layout.
+    /// An opening's: every comment and change, the children, the layout,
+    /// the external links.
     Opening,
     /// A bulk read's, or one kept by an earlier run: its comments and
-    /// history maybe cut short, no children nor layout of its own.
+    /// history maybe cut short, no children, layout nor external links of
+    /// its own.
     Bulk,
 }
 
@@ -40,11 +42,11 @@ struct Held {
 /// `Err` with it when it loses. The newer copy wins; the same version again
 /// only when it is an opening's (the same `updated` is the same version,
 /// as for `supersedes`), so a bulk read never replaces a whole read of the
-/// same version. A bulk read has no children nor layout: it takes those
-/// held.
+/// same version. A bulk read has no children, layout nor external links:
+/// it takes those held.
 fn landed(
     held: Option<&Held>,
-    mut arrived: IssueDetail,
+    arrived: IssueDetail,
     by: ReadBy,
 ) -> Result<IssueDetail, Box<IssueDetail>> {
     let Some(held) = held else { return Ok(arrived) };
@@ -56,26 +58,24 @@ fn landed(
     if !wins {
         return Err(Box::new(arrived));
     }
-    if by == ReadBy::Bulk {
-        arrived.children = current.children.clone();
-        arrived.layout = current.layout.clone();
-    }
-    Ok(arrived)
+    Ok(match by {
+        ReadBy::Bulk => arrived.opened_as(current),
+        ReadBy::Opening => arrived,
+    })
 }
 
 /// A bulk read's copy and an opening's older read of the issue as one: the
 /// copy's issue, the comments and the history of both, each once and in
-/// order, and the opening's children and layout, which the copy has not.
+/// order, and what only the opening reads, which the copy has not.
 fn merged(bulk: &IssueDetail, opening: IssueDetail) -> IssueDetail {
     let mut comments = bulk.comments.clone();
     let new = |c: &kolum_domain::Comment| !bulk.comments.iter().any(|b| b.id == c.id);
-    comments.extend(opening.comments.into_iter().filter(new));
+    comments.extend(opening.comments.iter().filter(|c| new(c)).cloned());
     comments.sort_by_key(|c| c.created);
     let mut activity = bulk.activity.clone();
-    activity.extend(opening.activity.into_iter().filter(|a| !bulk.activity.contains(a)));
+    activity.extend(opening.activity.iter().filter(|a| !bulk.activity.contains(a)).cloned());
     activity.sort_by_key(|a| a.at);
-    let (layout, children) = (opening.layout, opening.children);
-    IssueDetail { issue: bulk.issue.clone(), comments, activity, layout, children }
+    IssueDetail { issue: bulk.issue.clone(), comments, activity, ..opening }
 }
 
 /// Of the board's issues, those not held as new as the board's copy.
@@ -259,9 +259,10 @@ impl Holder {
 
     /// An opening's read older than the copy held. A whole copy stays as
     /// it is. A bulk read's becomes one with the opening's: its comments and
-    /// history are cut short, its children and layout none; and, a newer
-    /// whole version existing, the issue is read whole again, once for that
-    /// version. The copy current after, and whether it changed.
+    /// history are cut short, its children, layout and external links none;
+    /// and, a newer whole version existing, the issue is read whole again,
+    /// once for that version. The copy current after, and whether it
+    /// changed.
     fn older(&mut self, older: IssueDetail) -> (Arc<IssueDetail>, bool) {
         let key = older.issue.key.clone();
         let held = self.held.get_mut(&key).expect("a read loses only to one held");
@@ -351,13 +352,14 @@ mod tests {
             activity: vec![],
             layout: Some(kolum_domain::FieldLayout::default()),
             children: vec![fake.issue(&IssueKey::parse("ACME-6")).await.unwrap().as_ref()],
+            external_links: Some(fake.external_links(&key).await.unwrap()),
         };
         detail.comments.truncate(comments);
         detail
     }
 
     fn cut(mut detail: IssueDetail) -> IssueDetail {
-        (detail.layout, detail.children) = (None, vec![]);
+        (detail.layout, detail.children, detail.external_links) = (None, vec![], None);
         detail
     }
 
@@ -371,7 +373,8 @@ mod tests {
     }
 
     /// The newest copy wins; at the same version an opening's wins, never
-    /// a bulk read's over it; a bulk read takes the children and layout.
+    /// a bulk read's over it; a bulk read takes the children, layout and
+    /// external links.
     #[tokio::test]
     async fn the_newest_read_wins_and_a_bulk_read_never_replaces_a_whole_one() {
         use ReadBy::{Bulk, Opening};
@@ -390,6 +393,7 @@ mod tests {
         assert_eq!(won.issue.updated, newer.issue.updated, "newer");
         assert_eq!(won.children, whole.children, "the opening's children stay");
         assert_eq!(won.layout, whole.layout);
+        assert_eq!(won.external_links, whole.external_links, "and its external links");
         assert_eq!(won.comments, newer.comments);
         let newer = held(&newer, Bulk);
         assert_eq!(landed(Some(&newer), whole.clone(), Opening), Err(Box::new(whole)), "older");
@@ -410,7 +414,7 @@ mod tests {
 
     /// A bulk read's copy and an older opening's read as one: the copy's
     /// issue, the comments and history of both once each, in order, and
-    /// the opening's children and layout.
+    /// the opening's children, layout and external links.
     #[tokio::test]
     async fn an_older_opening_and_a_bulk_copy_merge_their_comments_and_history() {
         let whole = read("ACME-5", 3).await;
@@ -437,6 +441,7 @@ mod tests {
         assert_eq!(ids, wanted, "both, once each, in order");
         assert_eq!(one.activity, [change(1), change(2), change(3)]);
         assert_eq!((one.children, one.layout), (whole.children, whole.layout));
+        assert_eq!(one.external_links, whole.external_links);
     }
 
     /// An epic opened in a read older than a bulk read kept: it shows the

@@ -922,6 +922,7 @@ mod tests {
             activity: vec![],
             layout: None,
             children: vec![],
+            external_links: None,
         }
     }
 

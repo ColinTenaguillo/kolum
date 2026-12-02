@@ -16,10 +16,10 @@ pub use board::{Board, BoardKind, BoardSummary, Column, Project};
 pub use error::{DomainError, Result};
 pub use ids::{BoardId, FieldId, IssueId, IssueKey, LinkId, StatusId, TransitionId, UserId};
 pub use issue::{
-    ActivityEntry, Attachment, Comment, CustomField, EditableField, Estimate, FieldChange,
-    FieldEdit, FieldKind, FieldLayout, FieldValue, Issue, IssueKind, IssueLink, IssueRef,
-    IssueType, IssueUpdate, LayoutField, LinkType, NewIssue, NewLink, Priority, Sprint, Status,
-    StatusCategory, Thread, Transition, User,
+    ActivityEntry, Attachment, Comment, CustomField, EditableField, Estimate, ExternalKind,
+    ExternalLink, FieldChange, FieldEdit, FieldKind, FieldLayout, FieldValue, Issue, IssueKind,
+    IssueLink, IssueRef, IssueType, IssueUpdate, LayoutField, LinkType, NewIssue, NewLink,
+    Priority, Sprint, Status, StatusCategory, Thread, Transition, User,
 };
 pub use ports::{
     BoardSource, Capabilities, Capability, IssueInFull, IssueReader, IssueSearch, IssueWriter,

@@ -473,6 +473,31 @@ impl IssueReader for FakeProvider {
         Ok(state.issues.iter().filter(child).map(Issue::as_ref).collect())
     }
 
+    /// ACME-5 has a merged merge request and a runbook; the others, none.
+    async fn external_links(&self, key: &IssueKey) -> Result<Vec<ExternalLink>> {
+        self.issue(key).await?;
+        if key.as_str() != "ACME-5" {
+            return Ok(vec![]);
+        }
+        let link = |kind, title: &str, url: &str, state: Option<&str>, source: &str| ExternalLink {
+            url: url.into(),
+            title: title.into(),
+            kind,
+            state: state.map(String::from),
+            source: Some(source.into()),
+        };
+        Ok(vec![
+            link(
+                ExternalKind::PullRequest,
+                "Retry the login on 401",
+                "https://git.kolum.invalid/acme/app/-/merge_requests/12",
+                Some("merged"),
+                "GitLab",
+            ),
+            link(ExternalKind::Web, "Runbook", "https://wiki.kolum.invalid/runbook", None, "Wiki"),
+        ])
+    }
+
     async fn field_layout(&self, key: &IssueKey) -> Result<FieldLayout> {
         self.issue(key).await?;
         let ids = |ids: &[&str]| ids.iter().map(|id| FieldId::new(*id)).collect();
@@ -789,6 +814,7 @@ impl Provider for FakeProvider {
             ChangedSince,
             BulkRead,
             Links,
+            ExternalLinks,
         ])
     }
 }

@@ -767,6 +767,7 @@ async fn detail_of(app: &mut App, key: &str) {
         activity: fake.activity(&key).await.unwrap(),
         layout: None,
         children: vec![],
+        external_links: None,
     };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
 }
@@ -838,7 +839,7 @@ async fn a_board_sync_keeps_the_fields_only_the_detail_loaded() {
     let key = IssueKey::parse("ACME-10");
     let issue = fake.issue(&key).await.unwrap();
     let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![] };
+        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let mut snapshot = load_board(&fake, None).await.unwrap();
     for issue in &mut snapshot.issues {
@@ -862,7 +863,7 @@ async fn an_issue_opened_again_starts_from_what_it_last_read() {
     press(&mut app, "/ACME-10<CR><CR>");
     let issue = fake.issue(&IssueKey::parse("ACME-10")).await.unwrap();
     let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![] };
+        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     press(&mut app, "q");
     press(&mut app, "<CR>");
@@ -884,7 +885,7 @@ async fn an_issue_read_on_an_earlier_run_opens_with_its_fields() {
     let issue = fake.issue(&IssueKey::parse("ACME-10")).await.unwrap();
     let comments = fake.comments(&issue.key).await.unwrap();
     assert!(!comments.is_empty());
-    let detail = IssueDetail { issue, comments, activity: vec![], layout: None, children: vec![] };
+    let detail = IssueDetail { issue, comments, activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::ReadIssues(vec![std::sync::Arc::new(detail)]));
     press(&mut app, "/ACME-10<CR><CR>");
     let shown = screen(&mut app, 140, 60);
@@ -914,6 +915,7 @@ async fn the_screen_shows_the_read_the_service_sent_last() {
         activity: vec![],
         layout: None,
         children: vec![],
+        external_links: None,
     };
     let comments = |app: &mut App| {
         press(app, "/ACME-10<CR><CR>");
@@ -939,7 +941,7 @@ async fn a_board_sync_keeps_the_description_the_detail_loaded() {
     let key = IssueKey::parse("ACME-10");
     let issue = fake.issue(&key).await.unwrap();
     let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![] };
+        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let mut snapshot = load_board(&fake, None).await.unwrap();
     for issue in &mut snapshot.issues {
@@ -963,7 +965,7 @@ async fn a_board_sync_brings_a_newer_description() {
     let issue = fake.issue(&key).await.unwrap();
     let updated = issue.updated;
     let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![] };
+        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let sync = |minutes, description: Option<&str>| {
         let fake = &fake;
@@ -1043,6 +1045,7 @@ async fn the_detail_follows_the_providers_layout() {
             activity: vec![],
             layout: Some(layout),
             children: vec![],
+            external_links: None,
         };
         app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
         screen(&mut app, 140, 60)
@@ -1104,6 +1107,7 @@ async fn an_issue_opens_with_the_layout_its_type_had() {
         activity: vec![],
         layout: Some(layout("Team now")),
         children: vec![],
+        external_links: None,
     };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     press(&mut app, "q<CR>");
@@ -1361,7 +1365,7 @@ async fn a_message_of_waiting_goes_once_it_is_done() {
     assert!(screen(&mut app, 150, 30).contains("Opening ACME-1…"));
     let issue = fake.issue(&epic).await.unwrap();
     let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![] };
+        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     assert!(!screen(&mut app, 150, 30).contains("Opening ACME-1…"));
 
@@ -1592,6 +1596,7 @@ async fn one_field_is_edited_at_a_time() {
         activity: vec![],
         layout: None,
         children: vec![],
+        external_links: None,
     })));
     edit_field(&mut app, "accept").await;
     let Some(Effect::Edit { text, .. }) = app.take_effects().pop() else { panic!() };
@@ -2127,6 +2132,7 @@ async fn a_read_slower_than_the_write_does_not_undo_it_on_the_open_issue() {
         activity: vec![],
         layout: None,
         children: vec![],
+        external_links: None,
     };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     assert!(detail_value(&mut app, "Assignee").contains("Camille Thibault"));
@@ -2160,7 +2166,7 @@ async fn writes_reach_the_provider_with_no_board() {
     settle(&mut app);
     press(&mut app, "<CR>");
     let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![] };
+        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     assert_eq!(app.open_issue(), Some(&key));
     app.take_effects();
@@ -2328,7 +2334,7 @@ async fn open_with_comments(comments: Vec<kolum_domain::Comment>) -> App {
     let mut app = loaded().await;
     press(&mut app, "/ACME-5<CR><CR>");
     let issue = fake.issue(&IssueKey::parse("ACME-5")).await.unwrap();
-    let detail = IssueDetail { issue, comments, activity: vec![], layout: None, children: vec![] };
+    let detail = IssueDetail { issue, comments, activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     app.take_effects();
     app
@@ -2572,7 +2578,7 @@ async fn editing_sends_only_what_changed() {
     assert!(screen(&mut app, 120, 30).contains("Reading ACME-9…"));
     let issue = FakeProvider::new().issue(&key).await.unwrap();
     let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![] };
+        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let Some(Effect::Edit { purpose, text }) = app.take_effects().pop() else { panic!() };
     assert!(matches!(&purpose, EditPurpose::Describe { key: k, .. } if *k == key), "{purpose:?}");
@@ -2600,7 +2606,7 @@ async fn editing_sends_only_what_changed() {
     assert_eq!(app.take_effects(), [Effect::Send(Command::LoadIssue(key.clone()))], "read first");
     let issue = FakeProvider::new().issue(&key).await.unwrap();
     let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![] };
+        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let sent = writes(app.take_effects());
     let kolum_app::Write::Update(update) = &sent[0].2 else { panic!() };
@@ -2625,6 +2631,7 @@ async fn an_edit_starts_from_a_read_as_new_as_the_board() {
         activity: vec![],
         layout: None,
         children: vec![],
+        external_links: None,
     };
     app.on_event(Event::ReadIssues(vec![std::sync::Arc::new(detail(read.clone()))]));
     app.take_effects();
@@ -2672,6 +2679,7 @@ async fn a_description_changed_meanwhile_reopens_the_editor_on_the_text() {
         activity: vec![],
         layout: None,
         children: vec![],
+        external_links: None,
     };
     app.on_event(Event::ReadIssues(vec![std::sync::Arc::new(detail(read.clone()))]));
     app.take_effects();
@@ -2719,6 +2727,7 @@ async fn a_saved_description_shows_at_once_and_e_waits_for_the_save() {
         activity: vec![],
         layout: None,
         children: vec![],
+        external_links: None,
     };
     press(&mut app, "<CR>");
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail(read.clone()))));
@@ -2752,6 +2761,7 @@ async fn a_failed_read_leaves_nothing_waiting_on_it() {
         activity: vec![],
         layout: None,
         children: vec![],
+        external_links: None,
     };
     let failed = |key: &IssueKey| Event::IssueLoadFailed {
         key: key.clone(),
@@ -2808,7 +2818,7 @@ async fn the_picker_previews_the_description_read_whole() {
     app.on_event(Event::BoardLoaded { snapshot, fresh: true, request: 1 });
     let issue = fake.issue(&IssueKey::parse("ACME-10")).await.unwrap();
     let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![] };
+        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::ReadIssues(vec![std::sync::Arc::new(detail)]));
     press(&mut app, "<Space>fACME-10");
     settle(&mut app);
@@ -2844,7 +2854,7 @@ async fn a_read_only_provider_is_told_not_tried() {
 }
 
 fn bare(issue: kolum_domain::Issue) -> IssueDetail {
-    IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![] }
+    IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None }
 }
 
 /// `e` on the open issue, its read answered, the editor's text changed by
@@ -2972,6 +2982,7 @@ async fn a_refused_description_is_kept_as_a_draft_and_e_waits_while_it_is_saved(
         activity: vec![],
         layout: None,
         children: vec![],
+        external_links: None,
     };
     press(&mut app, "<CR>");
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail(read.clone()))));
@@ -3304,6 +3315,7 @@ async fn gp_opens_the_parent() {
             activity: vec![],
             layout: None,
             children: vec![],
+            external_links: None,
         };
         Event::IssueLoaded(std::sync::Arc::new(read))
     };
@@ -3403,7 +3415,7 @@ async fn a_search_hit_that_is_not_on_the_board_still_opens() {
     assert!(screen(&mut app, 120, 30).contains("Opening ACME-1"));
     let children = kolum_domain::IssueReader::children(&fake, &epic.key).await.unwrap();
     let detail =
-        IssueDetail { issue: epic, comments: vec![], activity: vec![], layout: None, children };
+        IssueDetail { issue: epic, comments: vec![], activity: vec![], layout: None, children, external_links: None };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     assert_eq!(app.open_issue().map(IssueKey::as_str), Some("ACME-1"), "opened once loaded");
     let shown = screen(&mut app, 120, 50);
@@ -3798,7 +3810,7 @@ async fn the_detail_names_the_repository_an_issue_is_in() {
     // Read after the board: as new as its copy at least.
     (issue.key, issue.parent, issue.updated) = (key.clone(), None, time::OffsetDateTime::now_utc());
     let detail =
-        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![] };
+        IssueDetail { issue, comments: vec![], activity: vec![], layout: None, children: vec![], external_links: None };
     app.on_event(Event::IssueLoaded(std::sync::Arc::new(detail)));
     let shown = screen(&mut app, 150, 40);
     assert!(shown.contains(&format!(" python-language-server · {key}")), "{shown}");
@@ -4104,6 +4116,7 @@ async fn the_viewer_steps_through_the_pictures() {
         activity: vec![],
         layout: None,
         children: vec![],
+        external_links: None,
     })));
     press(&mut app, "gi");
     assert_eq!(
@@ -4266,6 +4279,7 @@ async fn an_issue_off_the_board_is_moved_from_where_it_is() {
         activity: vec![],
         layout: None,
         children: vec![],
+        external_links: None,
     })));
     app.take_effects();
     press(&mut app, "t");

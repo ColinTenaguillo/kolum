@@ -365,3 +365,17 @@ async fn a_link_shows_on_both_issues_until_removed() {
     };
     assert!(p.link(&a, &to_nowhere).await.is_err(), "no such issue");
 }
+
+/// The SSO bug points at its merged merge request and a runbook; the
+/// others at nothing; an issue that is not there is not found.
+#[tokio::test]
+async fn the_sso_bug_points_at_a_merge_request_and_a_runbook() {
+    let p = FakeProvider::new();
+    assert!(p.capabilities().supports(Capability::ExternalLinks));
+    let links = p.external_links(&IssueKey::parse("ACME-5")).await.unwrap();
+    let kinds: Vec<_> = links.iter().map(|l| (l.kind, l.state.as_deref())).collect();
+    assert_eq!(kinds, [(ExternalKind::PullRequest, Some("merged")), (ExternalKind::Web, None)]);
+    assert!(p.external_links(&IssueKey::parse("ACME-6")).await.unwrap().is_empty());
+    let gone = p.external_links(&IssueKey::parse("ACME-999")).await;
+    assert!(matches!(gone, Err(DomainError::NotFound(_))), "{gone:?}");
+}

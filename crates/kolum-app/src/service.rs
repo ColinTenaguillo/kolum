@@ -63,10 +63,26 @@ pub struct IssueDetail {
     pub layout: Option<kolum_domain::FieldLayout>,
     /// The issues whose parent it is, beyond its sub-tasks.
     pub children: Vec<kolum_domain::IssueRef>,
+    /// What it points at outside the tracker: merge requests, branches,
+    /// commits, web links. `None` until an opening reads them: a bulk read
+    /// does not, so none of them yet is not none at all.
+    #[serde(default)]
+    pub external_links: Option<Vec<kolum_domain::ExternalLink>>,
 }
 
-/// What a bulk read gives: no layout (kept by issue type) and no children,
-/// which its opening reads.
+impl IssueDetail {
+    /// With what only an opening reads taken from `opening`: the layout,
+    /// the children and the external links.
+    pub(crate) fn opened_as(mut self, opening: &IssueDetail) -> Self {
+        self.layout = opening.layout.clone();
+        self.children = opening.children.clone();
+        self.external_links = opening.external_links.clone();
+        self
+    }
+}
+
+/// What a bulk read gives: no layout (kept by issue type), no children
+/// and no external links, which its opening reads.
 impl From<IssueInFull> for IssueDetail {
     fn from(read: IssueInFull) -> Self {
         IssueDetail {
@@ -75,6 +91,7 @@ impl From<IssueInFull> for IssueDetail {
             activity: read.activity,
             layout: None,
             children: vec![],
+            external_links: None,
         }
     }
 }
@@ -498,18 +515,21 @@ pub(crate) async fn load_issue(
     provider: &dyn Provider,
     key: &IssueKey,
 ) -> kolum_domain::Result<IssueDetail> {
-    let (detail, layout, children) = tokio::join!(
+    let (detail, layout, children, external_links) = tokio::join!(
         async {
             tokio::try_join!(provider.issue(key), provider.comments(key), provider.activity(key))
         },
         provider.field_layout(key),
         provider.children(key),
+        provider.external_links(key),
     );
     let (issue, comments, activity) = detail?;
     // Niceties: without them the issue still opens, with what it has.
     let layout = nicety(layout, "the field layout", key);
     let children = nicety(children, "the children", key).unwrap_or_default();
-    Ok(IssueDetail { issue, comments, activity, layout, children })
+    let external_links =
+        Some(nicety(external_links, "the external links", key).unwrap_or_default());
+    Ok(IssueDetail { issue, comments, activity, layout, children, external_links })
 }
 
 /// What a provider cannot say is no news; what fails is logged.
@@ -570,9 +590,13 @@ mod tests {
         assert_eq!(detail.comments.len(), 3);
         let layout = detail.layout.as_ref().expect("the fake has a layout");
         assert!(detail.children.is_empty(), "ACME-5 is no epic");
+        let links = detail.external_links.iter().flatten();
+        let titles: Vec<&str> = links.map(|l| l.title.as_str()).collect();
+        assert_eq!(titles, ["Retry the login on 401", "Runbook"], "what ACME-5 points at");
         service.send(Command::LoadIssue(IssueKey::parse("ACME-1")));
         let Some(Event::IssueLoaded(epic)) = next(&mut events).await else { panic!() };
         assert_eq!(epic.children.len(), 6, "an epic comes with its children");
+        assert_eq!(epic.external_links, Some(vec![]), "read, and none");
         assert_eq!(layout.body[0].as_str(), "description");
         assert!(!detail.activity.is_empty());
     }
@@ -883,6 +907,7 @@ mod tests {
             activity: vec![],
             layout: Some(fake.field_layout(&key).await.unwrap()),
             children: vec![child],
+            external_links: None,
         };
         store.save_issue(&opened).unwrap();
         let (service, mut events) = Service::spawn(fake.clone(), Some(store.clone()));
@@ -913,6 +938,7 @@ mod tests {
             activity: vec![],
             layout: None,
             children: vec![],
+            external_links: None,
         };
         store.save_issue(&kept).unwrap();
         let (service, mut events) = Service::spawn(fake, Some(store.clone()));
@@ -1091,6 +1117,7 @@ mod tests {
             activity: vec![],
             layout: None,
             children: vec![],
+            external_links: None,
         };
         store.save_issue(&bulk).unwrap();
         let (service, mut events) = Service::spawn(fake.clone(), Some(store));
@@ -1202,6 +1229,7 @@ mod tests {
             activity: vec![],
             layout: None,
             children: vec![],
+            external_links: None,
         };
         store.save_issue(&bulk).unwrap();
         let (service, mut events) = Service::spawn(fake, Some(store));
