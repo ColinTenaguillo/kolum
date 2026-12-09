@@ -545,31 +545,58 @@ fn who(name: &str, at: time::OffsetDateTime, theme: &Theme) -> Line<'static> {
     ])
 }
 
-/// A comment, and the thread it opens: its replies behind a gutter, or,
-/// once resolved, how many there are.
-fn comment_lines(c: &kolum_domain::Comment, theme: &Theme, cols: u16) -> Vec<Line<'static>> {
-    let mut lines = vec![who(&c.author.display_name, c.created, theme)];
-    lines.extend(rich::lines(&c.body, theme, cols));
-    let Some(thread) = &c.thread else { return lines };
-    lines[0].spans.extend(thread_tag(thread, theme));
-    let replies: Vec<Vec<Line<'static>>> = if thread.resolved {
-        let n = thread.replies.len();
-        let folded = format!("{n} repl{}", if n == 1 { "y" } else { "ies" });
-        (n > 0).then(|| vec![Line::styled(folded, theme.muted)]).into_iter().collect()
-    } else {
-        let cols = cols.saturating_sub(2);
-        thread.replies.iter().map(|r| comment_lines(r, theme, cols)).collect()
-    };
+/// `head` in a rounded frame `cols` wide, so each comment shows where it
+/// starts.
+fn bubble(head: Line<'static>, theme: &Theme, cols: u16) -> Vec<Line<'static>> {
     let border = Style::new().fg(theme.border);
-    let gutter = Span::styled("│ ", border);
-    let cols = usize::from(cols.saturating_sub(2));
-    for reply in replies {
-        let mut reply = rich::indent(reply, gutter.clone(), gutter.clone(), cols);
-        // Each reply closes on a rounded corner, so where one ends shows.
-        if let Some(last) = reply.last_mut() {
-            last.spans[0] = Span::styled("╰ ", border);
+    let inner = usize::from(cols).saturating_sub(2);
+    // shortcut: a head wider than the frame pushes its right side out; cut it if that shows up.
+    let pad = inner.saturating_sub(head.width() + 2);
+    let mut middle = vec![Span::styled("│ ", border)];
+    middle.extend(head.spans);
+    middle.push(Span::raw(" ".repeat(pad)));
+    middle.push(Span::styled(" │", border));
+    vec![
+        Line::styled(format!("╭{}╮", "─".repeat(inner)), border),
+        Line::from(middle),
+        Line::styled(format!("╰{}╯", "─".repeat(inner)), border),
+    ]
+}
+
+/// A comment under its author and date in a bubble, beside a line down from
+/// which each reply of its thread branches off, or, once that thread is
+/// resolved, how many there are.
+fn comment_lines(c: &kolum_domain::Comment, theme: &Theme, cols: u16) -> Vec<Line<'static>> {
+    let mut head = who(&c.author.display_name, c.created, theme);
+    let replies: Vec<Vec<Line<'static>>> = match &c.thread {
+        None => vec![],
+        Some(thread) if thread.resolved => {
+            let n = thread.replies.len();
+            let folded = format!("{n} repl{}", if n == 1 { "y" } else { "ies" });
+            (n > 0).then(|| vec![Line::styled(folded, theme.muted)]).into_iter().collect()
         }
-        lines.extend(reply);
+        Some(thread) => {
+            let cols = cols.saturating_sub(3);
+            let reply = |r: &kolum_domain::Comment| {
+                let mut lines = vec![who(&r.author.display_name, r.created, theme)];
+                lines.extend(rich::lines(&r.body, theme, cols));
+                lines
+            };
+            thread.replies.iter().map(reply).collect()
+        }
+    };
+    head.spans.extend(c.thread.as_ref().and_then(|t| thread_tag(t, theme)));
+    let mut lines = bubble(head, theme, cols);
+    let border = Style::new().fg(theme.border);
+    let bar = Span::styled("│ ", border);
+    let body = rich::lines(&c.body, theme, cols.saturating_sub(2));
+    lines.extend(rich::indent(body, bar.clone(), bar, usize::from(cols.saturating_sub(2))));
+    let n = replies.len();
+    for (i, reply) in replies.into_iter().enumerate() {
+        let (branch, rest) = if i + 1 == n { ("╰─ ", "   ") } else { ("├─ ", "│  ") };
+        lines.push(Line::styled("│", border));
+        let (branch, rest) = (Span::styled(branch, border), Span::styled(rest, border));
+        lines.extend(rich::indent(reply, branch, rest, usize::from(cols.saturating_sub(3))));
     }
     lines
 }
@@ -998,25 +1025,43 @@ mod tests {
     #[tokio::test]
     async fn a_thread_shows_where_it_is_and_its_replies_under_it() {
         let lines = with_thread(false, "To keep the borrow short.").await;
-        assert!(
-            lines[0].starts_with("Ana") && lines[0].ends_with("on src/picker.rs:12"),
-            "{lines:?}"
-        );
-        assert_eq!(lines[1], "Why?");
-        assert!(lines[2].starts_with("│ Bob"), "{lines:?}");
-        assert_eq!(lines[3], "╰ To keep the borrow short.", "a rounded corner ends the reply");
-        assert_eq!(lines.len(), 4, "{lines:?}");
+        let head = lines[1].trim_end_matches('│').trim_end();
+        assert!(head.ends_with("on src/picker.rs:12"), "{lines:?}");
+        assert_eq!(lines[3], "│ Why?", "the thread's line runs beside its first comment");
+        assert_eq!(lines[4], "│");
+        assert!(lines[5].starts_with("╰─ Bob"), "the last reply ends the line: {lines:?}");
+        assert_eq!(lines[6], "   To keep the borrow short.");
+        assert_eq!(lines.len(), 7, "{lines:?}");
     }
 
     #[tokio::test]
-    async fn each_reply_ends_on_its_own_corner() {
+    async fn each_reply_branches_off_the_line_until_the_last() {
         let mut detail = thread_detail(false, "Yes.").await;
         let thread = detail.comments[0].thread.as_mut().unwrap();
         thread.replies.push(thread.replies[0].clone());
         let lines: Vec<String> =
             activity(&detail, Tab::Comments, &theme(), 60).iter().map(|l| l.to_string()).collect();
-        let gutters: Vec<&str> = lines[2..].iter().map(|l| &l[..l.find(' ').unwrap()]).collect();
-        assert_eq!(gutters, ["│", "╰", "│", "╰"], "{lines:?}");
+        let gutters: Vec<&str> = lines[4..].iter().map(|l| l.split(' ').next().unwrap()).collect();
+        assert_eq!(gutters, ["│", "├─", "│", "│", "╰─", ""], "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn a_thread_without_replies_keeps_its_line() {
+        let mut detail = thread_detail(false, "Yes.").await;
+        detail.comments[0].thread.as_mut().unwrap().replies.clear();
+        let lines: Vec<String> =
+            activity(&detail, Tab::Comments, &theme(), 60).iter().map(|l| l.to_string()).collect();
+        assert_eq!(lines[3..], ["│ Why?"], "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn a_comment_opens_on_its_author_and_date_in_a_bubble_as_wide_as_the_text() {
+        let lines = with_thread(false, "Yes.").await;
+        let at = glyph::datetime(thread_detail(false, "Yes.").await.comments[0].created);
+        assert_eq!(lines[0], format!("╭{}╮", "─".repeat(58)));
+        assert!(lines[1].starts_with(&format!("│ Ana  {at}  on ")), "{lines:?}");
+        assert_eq!(crate::ui::text::width(&lines[1]), 60, "{lines:?}");
+        assert_eq!(lines[2], format!("╰{}╯", "─".repeat(58)));
     }
 
     #[tokio::test]
@@ -1043,30 +1088,31 @@ mod tests {
             activity(&detail, tab, &theme(), 60)
                 .iter()
                 .map(|l| l.to_string())
-                .filter(|l| ["Why?", "Later.", "status: To Do → Done"].contains(&l.as_str()))
+                .filter(|l| ["│ Why?", "│ Later.", "status: To Do → Done"].contains(&l.as_str()))
                 .collect()
         };
-        assert_eq!(shown(Tab::Comments), ["Later.", "Why?"]);
-        assert_eq!(shown(Tab::All), ["Later.", "status: To Do → Done", "Why?"]);
+        assert_eq!(
+            shown(Tab::Comments),
+            ["│ Later.", "│ Why?"],
+            "a comment alone has its line too"
+        );
+        assert_eq!(shown(Tab::All), ["│ Later.", "status: To Do → Done", "│ Why?"]);
     }
 
     #[tokio::test]
     async fn a_resolved_thread_keeps_its_comment_and_folds_its_replies() {
         let lines = with_thread(true, "To keep the borrow short.").await;
-        assert!(lines[0].ends_with("on src/picker.rs:12 · resolved"), "{lines:?}");
-        assert_eq!(lines[1], "Why?");
-        assert_eq!(lines[2], "╰ 1 reply");
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        let head = lines[1].trim_end_matches('│').trim_end();
+        assert!(head.ends_with("on src/picker.rs:12 · resolved"), "{lines:?}");
+        assert_eq!(lines[3..], ["│ Why?", "│", "╰─ 1 reply"], "{lines:?}");
     }
 
     #[tokio::test]
-    async fn a_long_reply_keeps_its_gutter_on_every_line() {
+    async fn a_long_reply_stays_under_its_author() {
         let lines = with_thread(false, &"word ".repeat(40)).await;
-        let reply = &lines[3..];
-        let (last, rest) = reply.split_last().unwrap();
-        assert!(!rest.is_empty() && rest.iter().all(|l| l.starts_with("│ word")), "{lines:?}");
-        assert!(last.starts_with("╰ word"), "{lines:?}");
-        assert!(reply.iter().all(|l| crate::ui::text::width(l) <= 60), "{lines:?}");
+        let body = &lines[6..];
+        assert!(body.len() > 1 && body.iter().all(|l| l.starts_with("   word")), "{lines:?}");
+        assert!(lines.iter().all(|l| crate::ui::text::width(l) <= 60), "{lines:?}");
     }
 
     #[tokio::test]
