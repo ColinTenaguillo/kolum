@@ -574,7 +574,8 @@ fn comment_lines(c: &kolum_domain::Comment, theme: &Theme, cols: u16) -> Vec<Lin
     lines
 }
 
-/// Comments, history, or both by date, newest last as on the web.
+/// Comments, history, or both by date, newest first; a thread keeps its
+/// replies in the order they were made.
 fn activity(detail: &IssueDetail, tab: Tab, theme: &Theme, cols: u16) -> Vec<Line<'static>> {
     let mut entries: Vec<(time::OffsetDateTime, Vec<Line<'static>>)> = vec![];
     if tab != Tab::History {
@@ -596,7 +597,7 @@ fn activity(detail: &IssueDetail, tab: Tab, theme: &Theme, cols: u16) -> Vec<Lin
             entries.push((a.at, lines));
         }
     }
-    entries.sort_by_key(|(at, _)| *at);
+    entries.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     if entries.is_empty() {
         return vec![Line::from(Span::styled("Nothing yet", Style::new().fg(theme.muted)))];
     }
@@ -1016,6 +1017,37 @@ mod tests {
             activity(&detail, Tab::Comments, &theme(), 60).iter().map(|l| l.to_string()).collect();
         let gutters: Vec<&str> = lines[2..].iter().map(|l| &l[..l.find(' ').unwrap()]).collect();
         assert_eq!(gutters, ["│", "╰", "│", "╰"], "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn the_activity_shows_the_newest_first() {
+        let mut detail = thread_detail(false, "Yes.").await;
+        let opening = detail.comments[0].clone();
+        let later = kolum_domain::Comment {
+            thread: None,
+            body: RichText::from_markdown("Later."),
+            created: opening.created + time::Duration::hours(5),
+            ..opening.clone()
+        };
+        detail.comments.push(later);
+        detail.activity.push(kolum_domain::ActivityEntry {
+            author: opening.author.clone(),
+            at: opening.created + time::Duration::hours(3),
+            changes: vec![kolum_domain::FieldChange {
+                field: "status".into(),
+                from: Some("To Do".into()),
+                to: Some("Done".into()),
+            }],
+        });
+        let shown = |tab| -> Vec<String> {
+            activity(&detail, tab, &theme(), 60)
+                .iter()
+                .map(|l| l.to_string())
+                .filter(|l| ["Why?", "Later.", "status: To Do → Done"].contains(&l.as_str()))
+                .collect()
+        };
+        assert_eq!(shown(Tab::Comments), ["Later.", "Why?"]);
+        assert_eq!(shown(Tab::All), ["Later.", "status: To Do → Done", "Why?"]);
     }
 
     #[tokio::test]
