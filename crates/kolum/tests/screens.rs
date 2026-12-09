@@ -2387,6 +2387,53 @@ async fn assigning_from_the_picker_and_to_myself() {
     assert!(screen(&mut app, 150, 40).contains("Assigned to Camille Thibault"));
 }
 
+/// Someone with no card on the board is found by name as it is typed:
+/// the picker asks the provider, and keeps only its answer to what is
+/// typed now.
+#[tokio::test]
+async fn the_assign_picker_finds_people_off_the_board() {
+    let mut app = loaded().await;
+    app.take_effects();
+    press(&mut app, "<Space>a");
+    if let Some(due) = app.deadline() {
+        wait_until(&mut app, due);
+    }
+    assert!(found(app.take_effects()).is_empty(), "nothing typed, nothing asked");
+    let typed = Instant::now();
+    press(&mut app, "nico");
+    wait_until(&mut app, typed + std::time::Duration::from_millis(300));
+    assert_eq!(found(app.take_effects()), ["nico"]);
+    settle(&mut app);
+    let nicolas = kolum_domain::User {
+        id: kolum_domain::UserId::new("u-nicolas"),
+        display_name: "Nicolas Philippe".into(),
+        avatar_url: None,
+    };
+    let answer = |name: &str| Event::Users { name: name.into(), result: Ok(vec![nicolas.clone()]) };
+
+    app.on_event(answer("nic"));
+    settle(&mut app);
+    assert!(!screen(&mut app, 150, 40).contains("Nicolas Philippe"), "the answer to another query");
+
+    app.on_event(answer("nico"));
+    settle(&mut app);
+    let shown = screen(&mut app, 150, 40);
+    assert!(shown.contains("Nicolas Philippe (NP)") && shown.contains("[remote]"), "{shown}");
+    let refused = kolum_domain::DomainError::Unauthorized("HTTP 401".into());
+    app.on_event(Event::Users { name: "nico".into(), result: Err(refused) });
+    assert!(screen(&mut app, 150, 40).contains("search failed: unauthorized: HTTP 401"));
+    press(&mut app, "<C-Space>");
+    settle(&mut app);
+    let local = screen(&mut app, 150, 40);
+    assert!(local.contains("[local]") && !local.contains("Nicolas Philippe"), "{local}");
+    press(&mut app, "<C-Space>");
+    app.on_event(answer("nico"));
+    settle(&mut app);
+    press(&mut app, "<CR>");
+    let sent = writes(app.take_effects());
+    assert_eq!(sent[0].2, kolum_app::Write::Assign(Some(kolum_domain::UserId::new("u-nicolas"))));
+}
+
 #[tokio::test]
 async fn a_comment_goes_through_the_editor() {
     use kolum::ui::EditPurpose;

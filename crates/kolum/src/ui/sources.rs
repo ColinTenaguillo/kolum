@@ -10,6 +10,15 @@ use kolum_domain::{Filter, Issue, Query, UserId};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 
+/// Local (`None`) or remote, nothing found yet; whether now remote.
+fn toggle<T>(found: &mut Option<Vec<T>>) -> bool {
+    *found = match found {
+        Some(_) => None,
+        None => Some(vec![]),
+    };
+    found.is_some()
+}
+
 /// The board's issues, matched locally; or, in remote mode, whatever the
 /// provider's search last answered, in its order.
 pub struct IssueSource {
@@ -90,11 +99,7 @@ impl PickerSource for IssueSource {
     }
 
     fn toggle_remote(&mut self) -> Option<bool> {
-        self.remote = match self.remote {
-            Some(_) => None,
-            None => Some(vec![]),
-        };
-        Some(self.remote.is_some())
+        Some(toggle(&mut self.remote))
     }
 
     fn receive(&mut self, issues: Vec<Issue>) {
@@ -286,11 +291,14 @@ impl PickerSource for TransitionChoice {
 }
 
 /// Who to assign the issues in `keys` to: `None` unassigns.
+/// Whom to assign, or to put in a user field: those on the board; and,
+/// remote, whomever the provider found for what is typed.
 pub struct UserChoice {
     pub keys: Vec<kolum_domain::IssueKey>,
     pub users: Vec<Option<kolum_domain::User>>,
     /// A user field to set instead of the assignee.
     pub field: Option<kolum_domain::EditableField>,
+    pub found: Option<Vec<kolum_domain::User>>,
 }
 
 impl PickerSource for UserChoice {
@@ -304,7 +312,23 @@ impl PickerSource for UserChoice {
     }
 
     fn candidates(&self, _query: &str) -> Vec<Self::Item> {
-        self.users.clone()
+        let known = |u: &kolum_domain::User| self.users.iter().flatten().any(|k| k.id == u.id);
+        let found = self.found.iter().flatten().filter(|u| !known(u)).cloned().map(Some);
+        self.users.iter().cloned().chain(found).collect()
+    }
+
+    fn toggle_remote(&mut self) -> Option<bool> {
+        Some(toggle(&mut self.found))
+    }
+
+    fn finds_users(&self) -> bool {
+        true
+    }
+
+    fn receive_users(&mut self, users: Vec<kolum_domain::User>) {
+        if self.found.is_some() {
+            self.found = Some(users);
+        }
     }
 
     fn haystack(&self, user: &Self::Item) -> String {

@@ -117,6 +117,12 @@ pub trait PickerSource: 'static {
     }
     /// The provider's answer to the latest remote query.
     fn receive(&mut self, _issues: Vec<kolum_domain::Issue>) {}
+    /// Its remote search asks the provider for people, not issues.
+    fn finds_users(&self) -> bool {
+        false
+    }
+    /// The people the provider found for the latest remote query.
+    fn receive_users(&mut self, _users: Vec<kolum_domain::User>) {}
     /// An issue just read in full, for the preview.
     fn learn(&mut self, _issue: kolum_domain::Issue) {}
 }
@@ -141,6 +147,8 @@ pub trait AnyPicker {
     fn toggle_remote(&mut self) -> Option<bool>;
     fn is_remote(&self) -> bool;
     fn receive(&mut self, issues: Vec<kolum_domain::Issue>);
+    fn finds_users(&self) -> bool;
+    fn receive_users(&mut self, users: Vec<kolum_domain::User>);
     fn learn(&mut self, issue: kolum_domain::Issue);
     /// A remote search is under way, or about to go out.
     fn set_loading(&mut self, loading: bool);
@@ -407,6 +415,16 @@ impl<S: PickerSource> AnyPicker for Picker<S> {
 
     fn receive(&mut self, issues: Vec<kolum_domain::Issue>) {
         self.source.receive(issues);
+        self.loading = None;
+        self.reinject();
+    }
+
+    fn finds_users(&self) -> bool {
+        self.source.finds_users()
+    }
+
+    fn receive_users(&mut self, users: Vec<kolum_domain::User>) {
+        self.source.receive_users(users);
         self.loading = None;
         self.reinject();
     }

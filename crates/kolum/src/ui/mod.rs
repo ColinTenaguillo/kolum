@@ -1558,8 +1558,11 @@ impl App {
         field: Option<kolum_domain::EditableField>,
     ) {
         let users = kolum_app::assignable(self.me.as_ref(), self.board_issues());
-        let source = sources::UserChoice { keys, users, field };
-        self.open_picker(Box::new(Picker::new(source, self.waker.clone())));
+        let source = sources::UserChoice { keys, users, field, found: None };
+        let mut picker = Picker::new(source, self.waker.clone());
+        // Remote from the start: whoever has no card on the board is found by name.
+        picker.toggle_remote();
+        self.open_picker(Box::new(picker));
     }
 
     fn assign(&mut self, keys: Vec<IssueKey>, user: Option<kolum_domain::User>) {
@@ -1980,9 +1983,11 @@ impl App {
     }
 
     /// Whom the name being found may be: the one called so, or a choice.
+    /// Or the people found for what the user picker has typed; an answer to
+    /// anything else is stale.
     fn on_users(&mut self, name: String, result: Result<Vec<User>, kolum_domain::DomainError>) {
         let Some(m) = self.mentioning.as_mut().filter(|m| m.names.first() == Some(&name)) else {
-            return;
+            return self.found_users(&name, result);
         };
         match result.map(|users| kolum_app::whom(&name, users)) {
             Ok(kolum_app::Whom::Choose(users)) => {
@@ -1995,6 +2000,20 @@ impl App {
             Err(e) => {
                 tracing::warn!("finding @{name}: {e}");
                 self.mentioned(None)
+            }
+        }
+    }
+
+    fn found_users(&mut self, name: &str, result: kolum_domain::Result<Vec<User>>) {
+        let Some(p) = self.picker.as_mut().filter(|p| p.finds_users() && p.query().trim() == name)
+        else {
+            return;
+        };
+        match result {
+            Ok(users) => p.receive_users(users),
+            Err(error) => {
+                p.set_loading(false);
+                self.say(format!("search failed: {error}"), Level::Error);
             }
         }
     }
@@ -2391,6 +2410,14 @@ impl App {
     fn search(&mut self) {
         self.search_due = None;
         let Some(p) = self.picker.as_mut().filter(|p| p.is_remote()) else { return };
+        if p.finds_users() {
+            let name = p.query().trim().to_string();
+            p.set_loading(!name.is_empty());
+            if !name.is_empty() {
+                self.effects.push(Effect::Send(Command::FindUsers(name)));
+            }
+            return;
+        }
         self.search_id += 1;
         p.set_loading(true);
         let mut query = kolum_app::parse_query(p.query());
