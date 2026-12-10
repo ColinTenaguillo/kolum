@@ -38,8 +38,21 @@ pub struct Filter {
     pub sprint: Option<String>,
 }
 
+/// Case and accents aside, so `@loic` finds "Loïc".
 fn contains(haystack: &str, needle: &str) -> bool {
-    haystack.to_lowercase().contains(&needle.to_lowercase())
+    fold(haystack).contains(&fold(needle))
+}
+
+// shortcut: Latin letters with a diacritic only (not ł, ø, œ…), use unicode-normalization if names in other scripts must fold.
+fn fold(s: &str) -> String {
+    const ACCENTED: &str = "àáâãäåāăąçćčďèéêëēĕėęěìíîïīĭįñńňòóôõöōŏőřśšťùúûüūŭůűųýÿźżž";
+    const PLAIN: &str = "aaaaaaaaacccdeeeeeeeeeiiiiiiinnnoooooooorsstuuuuuuuuuyyzzz";
+    s.to_lowercase()
+        .chars()
+        .map(|c| {
+            ACCENTED.chars().position(|a| a == c).and_then(|i| PLAIN.chars().nth(i)).unwrap_or(c)
+        })
+        .collect()
 }
 
 fn any_or_empty(values: &[String], pred: impl Fn(&str) -> bool) -> bool {
@@ -173,6 +186,25 @@ pub(crate) mod tests {
         assert!(matches(Filter { epic: Some("sign-on".into()), ..Default::default() }));
         assert!(matches(Filter { sprint: Some("14".into()), ..Default::default() }));
         assert!(!matches(Filter { sprint: Some("15".into()), ..Default::default() }));
+    }
+
+    #[test]
+    fn a_name_is_found_without_its_accents() {
+        let mut loic = issue();
+        loic.assignee.as_mut().unwrap().display_name = "Loïc Bérard".into();
+        let named =
+            |n: &str| Filter { assignees: vec![UserSel::Named(n.into())], ..Default::default() };
+        let me = UserId::new("ana");
+        assert!(named("loic").matches_fields(&loic, &me));
+        assert!(named("LoicBerard").matches_fields(&loic, &me), "without spaces either");
+        assert!(named("Loïc").matches_fields(&loic, &me));
+        assert!(!named("loik").matches_fields(&loic, &me));
+    }
+
+    #[test]
+    fn every_accented_letter_folds_to_its_own_letter() {
+        assert_eq!(fold("ÀÇĎÉÌÑÒŘŠŤÙÝŽ"), "acdeinorstuyz");
+        assert_eq!(fold("ýÿźżž"), "yyzzz", "the end of the tables lines up");
     }
 
     #[test]
