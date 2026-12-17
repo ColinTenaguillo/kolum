@@ -1,6 +1,6 @@
 # Issue actions: watch, vote, close, lock, pin, archive, delete
 
-Status: draft, to approve. First of two batches (see Non-goals).
+Status: approved on 2026-12-17. First of two batches (see Non-goals).
 
 ## Intent
 
