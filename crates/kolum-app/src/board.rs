@@ -82,8 +82,8 @@ pub async fn load_board(provider: &dyn Provider, id: Option<BoardId>) -> Result<
 /// changed.
 ///
 /// The order is read apart: a rank changes no issue's `updated`. An issue
-/// that left the board goes with it; one that entered it unchanged waits
-/// for a full load.
+/// that left the board goes with it; one that entered it unchanged is in
+/// the order alone, and has the whole board read again.
 pub async fn sync_board(
     provider: &dyn Provider,
     mut cached: BoardSnapshot,
@@ -96,9 +96,11 @@ pub async fn sync_board(
             tokio::try_join!(all_issues(provider, &id, Some(since)), provider.board_keys(&id))?;
         cached.merge(changed);
         cached.order_by(&order);
-    } else {
-        cached.issues = all_issues(provider, &id, None).await?;
+        if cached.issues.len() == order.len() {
+            return Ok(cached);
+        }
     }
+    cached.issues = all_issues(provider, &id, None).await?;
     Ok(cached)
 }
 
@@ -238,6 +240,19 @@ mod tests {
         };
         assert_eq!(title(&synced, &key).as_deref(), Some("Export as CSV and XLSX"));
         assert_eq!(title(&synced, &created.key).as_deref(), Some("Brand new"));
+    }
+
+    /// An issue that comes to match with no edit of its own (a filter by
+    /// date, a query changed in the tracker) is in the order and in no
+    /// change: the sync reads the board again rather than leave it out.
+    #[tokio::test]
+    async fn a_sync_brings_an_issue_that_entered_the_board_unchanged() {
+        let fake = FakeProvider::new();
+        let whole = load_board(&fake, None).await.unwrap();
+        let mut cached = whole.clone();
+        cached.issues.remove(3);
+        let synced = sync_board(&fake, cached, OffsetDateTime::now_utc()).await.unwrap();
+        assert_eq!(synced, whole);
     }
 
     #[test]
