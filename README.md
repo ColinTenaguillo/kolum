@@ -37,6 +37,8 @@ and issues laid out like the web app.
 - **Jira Cloud and GitHub Projects**, each as a profile
 - A board that shows what the web board shows, on screen at once from a
   per-profile cache and kept in sync in the background
+- The filters you starred in Jira, beside the boards in the picker, each
+  opened as a list of its first 1000 issues, in the order of its JQL
 - Vim keys throughout: motions, counts (`3j`), sequences (`gg`), a leader,
   and every binding rebindable by name
 - A Telescope-style picker for issues, boards, people, themes and commands,

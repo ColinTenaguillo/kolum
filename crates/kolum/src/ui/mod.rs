@@ -1447,6 +1447,11 @@ impl App {
         self.say(format!("Cloning {key}…"), Level::Info);
     }
 
+    /// Whether what is open is a saved filter's list, not a board.
+    fn on_filter(&self) -> bool {
+        self.board.snapshot().is_some_and(|s| s.board.kind == kolum_domain::BoardKind::Filter)
+    }
+
     /// The issues of the board on screen; none before it arrives.
     fn board_issues(&self) -> &[kolum_domain::Issue] {
         self.board.snapshot().map(|s| s.issues.as_slice()).unwrap_or_default()
@@ -1478,6 +1483,9 @@ impl App {
     /// order, shown at once.
     fn rank_card(&mut self, delta: i64) {
         self.board.visual = None;
+        if self.on_filter() {
+            return self.say("A filter keeps the order of its query", Level::Info);
+        }
         let Some(key) = self.board.selected().map(|i| i.key.clone()) else { return };
         let other = match self.board.neighbour(delta) {
             Ok(other) => other,
@@ -1782,6 +1790,9 @@ impl App {
 
     /// The board's sprints, for the sprint picker of `field`.
     fn ask_sprints(&mut self, key: IssueKey, field: kolum_domain::EditableField) {
+        if self.on_filter() {
+            return self.say("A filter has no sprints: open the issue's board", Level::Warn);
+        }
         let Some(board) = self.board.snapshot().map(|s| s.board.id.clone()) else {
             return;
         };
@@ -2657,7 +2668,12 @@ impl App {
                 frame.render_widget(Paragraph::new(header), head);
                 frame.render_widget(Paragraph::new(logo(&theme)).right_aligned(), head);
                 frame.render_widget(glyph::rule("━", rule.width as usize, lit, &theme), rule);
-                let ctx = DrawCtx { theme: &theme, fields: &self.ui.card_fields, me };
+                let ctx = DrawCtx {
+                    theme: &theme,
+                    fields: &self.ui.card_fields,
+                    me,
+                    status: self.on_filter(),
+                };
                 self.board.draw(frame, body, &ctx);
             }
         }
@@ -2714,8 +2730,9 @@ impl App {
                 format!(" {} ", s.board.name),
                 Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
             ));
+            let cut = if s.issues.len() >= s.board.most_issues() { "first " } else { "" };
             spans.push(Span::styled(
-                format!("{:?} · {} issues ", s.board.kind, s.issues.len()),
+                format!("{:?} · {cut}{} issues ", s.board.kind, s.issues.len()),
                 Style::new().fg(theme.muted),
             ));
             spans.push(Span::styled("│", Style::new().fg(theme.border)));

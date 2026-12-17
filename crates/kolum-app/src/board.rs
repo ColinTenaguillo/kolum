@@ -72,7 +72,7 @@ pub async fn load_board(provider: &dyn Provider, id: Option<BoardId>) -> Result<
         None => first_board(provider).await?,
     };
     let board = provider.board(&id).await?;
-    let issues = all_issues(provider, &id, None).await?;
+    let issues = all_issues(provider, &id, None, board.most_issues()).await?;
     Ok(BoardSnapshot { board, issues })
 }
 
@@ -91,23 +91,29 @@ pub async fn sync_board(
 ) -> Result<BoardSnapshot> {
     let id = cached.board.id.clone();
     cached.board = provider.board(&id).await?;
+    let most = cached.board.most_issues();
     if provider.capabilities().supports(Capability::ChangedSince) {
-        let (changed, order) =
-            tokio::try_join!(all_issues(provider, &id, Some(since)), provider.board_keys(&id))?;
+        let (changed, mut order) = tokio::try_join!(
+            all_issues(provider, &id, Some(since), most),
+            provider.board_keys(&id)
+        )?;
+        order.truncate(most);
         cached.merge(changed);
         cached.order_by(&order);
         if cached.issues.len() == order.len() {
             return Ok(cached);
         }
     }
-    cached.issues = all_issues(provider, &id, None).await?;
+    cached.issues = all_issues(provider, &id, None, most).await?;
     Ok(cached)
 }
 
+/// Every page, up to `most` issues.
 async fn all_issues(
     provider: &dyn Provider,
     id: &BoardId,
     since: Option<OffsetDateTime>,
+    most: usize,
 ) -> Result<Vec<Issue>> {
     let mut issues = Vec::new();
     let mut token = None;
@@ -115,7 +121,8 @@ async fn all_issues(
         let page = provider.board_issues(id, since, token).await?;
         issues.extend(page.items);
         token = page.next;
-        if token.is_none() {
+        if token.is_none() || issues.len() >= most {
+            issues.truncate(most);
             return Ok(issues);
         }
     }
@@ -253,6 +260,15 @@ mod tests {
         cached.issues.remove(3);
         let synced = sync_board(&fake, cached, OffsetDateTime::now_utc()).await.unwrap();
         assert_eq!(synced, whole);
+    }
+
+    #[tokio::test]
+    async fn no_more_than_asked_is_read_over_pages() {
+        let fake = FakeProvider::new();
+        let whole = load_board(&fake, None).await.unwrap();
+        let first = |n| all_issues(&fake, &whole.board.id, None, n);
+        assert_eq!(first(23).await.unwrap(), whole.issues[..23]);
+        assert_eq!(first(usize::MAX).await.unwrap(), whole.issues);
     }
 
     #[test]

@@ -49,6 +49,9 @@ network. A provider is a crate implementing the ports, plus one line in the
   writes…). The UI hides the rest instead of failing.
 - **Board**: columns of issues. A **column** holds one or more **statuses**; an
   issue whose status no column holds is not on the board.
+- **Filter** (a board's kind): a saved search, opened as a board of one column
+  for every status, in the order of its query; a starred Jira filter. Not
+  `Query::Filter`, a search typed in kolum.
 - **Issue key**: what a person reads and types (`PROJ-123`). **Issue id**: the
   provider's internal one.
 - **RichText**: formatted text as a neutral tree. Every provider's format is

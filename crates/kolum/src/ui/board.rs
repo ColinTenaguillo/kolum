@@ -565,6 +565,8 @@ pub struct DrawCtx<'a> {
     pub theme: &'a Theme,
     pub fields: &'a [CardField],
     pub me: Option<&'a UserId>,
+    /// Each card says its status: in a filter's list no column does.
+    pub status: bool,
 }
 
 fn card(frame: &mut Frame, area: Rect, issue: &Issue, selected: bool, marked: bool, ctx: &DrawCtx) {
@@ -647,6 +649,10 @@ fn meta(issue: &Issue, ctx: &DrawCtx, cols: usize) -> Line<'static> {
         && let Some(p) = &issue.priority
     {
         left.push(glyph::priority_span(p, theme));
+    }
+    if ctx.status {
+        left.push(Span::raw(" "));
+        left.extend(glyph::status_badge(issue, theme));
     }
     right_aligned(left, estimate_and_assignee(issue, ctx), cols)
 }
@@ -829,7 +835,7 @@ mod tests {
     /// The board drawn on a `width` by `height` screen.
     fn drawn(view: &BoardView, width: u16, height: u16) -> ratatui::buffer::Buffer {
         let theme = theme();
-        let ctx = DrawCtx { theme: &theme, fields: &ALL_FIELDS, me: None };
+        let ctx = DrawCtx { theme: &theme, fields: &ALL_FIELDS, me: None, status: false };
         render(width, height, |f| view.draw(f, f.area(), &ctx))
     }
 
@@ -953,7 +959,7 @@ mod tests {
     #[tokio::test]
     async fn labels_that_do_not_fit_are_left_off() {
         let theme = theme();
-        let ctx = DrawCtx { theme: &theme, fields: &ALL_FIELDS, me: None };
+        let ctx = DrawCtx { theme: &theme, fields: &ALL_FIELDS, me: None, status: false };
         let mut issue = board().await.snapshot().unwrap().issues[0].clone();
         issue.labels = vec!["ab".into(), "cde".into()];
         let badge = |l: &str| -> usize {

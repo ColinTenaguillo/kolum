@@ -622,6 +622,23 @@ pub fn summary(dto: &BoardDto) -> BoardSummary {
     }
 }
 
+/// What a starred filter's board id starts with; a board's is a number.
+const FILTER: &str = "filter-";
+
+pub fn filter_summary(dto: &FilterDto) -> BoardSummary {
+    BoardSummary {
+        id: BoardId::new(format!("{FILTER}{}", dto.id)),
+        name: dto.name.clone(),
+        kind: BoardKind::Filter,
+        project: None,
+    }
+}
+
+/// The filter a board id stands for, if it is one.
+pub fn filter_id(id: &BoardId) -> Option<&str> {
+    id.as_str().strip_prefix(FILTER)
+}
+
 fn someone() -> User {
     User { id: UserId::new(""), display_name: "Someone".into(), avatar_url: None }
 }
