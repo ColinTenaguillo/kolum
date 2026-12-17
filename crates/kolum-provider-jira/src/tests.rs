@@ -548,7 +548,14 @@ fn route(method: &str, target: &str) -> Option<(&'static str, &'static str)> {
                 r#"{"id":"10001","body":"x","visibility":{"type":"role","value":"Developers"}}"#
             }
             "/rest/api/3/priority" | "/rest/api/2/priority" => fixture!("priorities.json"),
+            "/rest/api/2/search" if target.contains("ORDER+BY+priority") => {
+                fixture!("board_issues.json")
+            }
             "/rest/api/2/search" => r#"{"startAt":0,"maxResults":50,"total":0,"issues":[]}"#,
+            "/rest/api/3/filter/favourite" | "/rest/api/2/filter/favourite" => {
+                fixture!("favourite_filters.json")
+            }
+            "/rest/api/3/filter/10012" | "/rest/api/2/filter/10012" => fixture!("filter.json"),
             "/_edge/tenant_info" => r#"{"cloudId": "cloud-1"}"#,
             "/rest/agile/1.0/board" => fixture!("boards.json"),
             // Board 7: the same, on a Jira whose private API does not answer.
@@ -765,7 +772,8 @@ async fn the_provider_reads_a_board_end_to_end() {
     let boards = p.boards().await.unwrap();
     assert_eq!(
         boards.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
-        ["ACME board", "Mobile sprints"]
+        ["ACME board", "Mobile sprints", "My open bugs", "Waiting on me"],
+        "the boards, then the starred filters"
     );
     let board = p.board(&BoardId::new("42")).await.unwrap();
     assert_eq!(board.columns.len(), 4);
@@ -817,6 +825,85 @@ async fn the_provider_reads_a_board_end_to_end() {
         "the board's sub-filter and its cutoff for completed issues on every page, as the web \
          board applies them: {issue_requests:?}"
     );
+}
+
+fn filter() -> BoardId {
+    BoardId::new("filter-10012")
+}
+
+/// The target of every search the stand-in saw.
+fn searches(jira: &FakeJira) -> Vec<String> {
+    let seen = jira.seen.lock().unwrap().clone();
+    seen.into_iter().filter(|r| r.starts_with("/rest/api/") && r.contains("/search")).collect()
+}
+
+/// A starred filter is listed after the boards, told from them by its kind,
+/// and opens as one list of what its JQL returns, page after page, as the
+/// JQL orders it.
+#[tokio::test]
+async fn a_starred_filter_opens_as_a_list_in_the_order_of_its_jql() {
+    let jira = fake_jira(None).await;
+    let p = provider(&jira);
+    let listed = p.boards().await.unwrap().into_iter().find(|b| b.id == filter()).unwrap();
+    assert_eq!((listed.name.as_str(), listed.kind), ("My open bugs", BoardKind::Filter));
+
+    let board = p.board(&filter()).await.unwrap();
+    assert_eq!((board.name.as_str(), board.kind), ("My open bugs", BoardKind::Filter));
+    assert_eq!(board.columns.len(), 1, "one list, no status columns");
+
+    let first = p.board_issues(&filter(), None, None).await.unwrap();
+    assert!(first.next.is_some(), "more than one page");
+    let last = p.board_issues(&filter(), None, first.next).await.unwrap();
+    assert_eq!(last.next, None);
+    let asked = searches(&jira);
+    assert_eq!(asked.len(), 2);
+    let jql = "jql=assignee+%3D+currentUser%28%29+AND+type+%3D+Bug+ORDER+BY+priority+DESC&";
+    assert!(asked.iter().all(|r| r.contains(jql)), "the filter's own JQL: {asked:?}");
+    let seen = jira.seen.lock().unwrap().clone();
+    let reads = seen.iter().filter(|r| r.starts_with("/rest/api/3/filter/10012")).count();
+    assert_eq!(reads, 1, "the JQL read with the board, not again a page: {seen:?}");
+}
+
+/// A sync asks the filter for what changed, whatever its JQL holds (an
+/// `OR`, an `ORDER BY`), and its JQL for the keys in order.
+#[tokio::test]
+async fn a_filter_syncs_what_changed_and_its_order_apart() {
+    let jira = fake_jira(None).await;
+    let p = provider(&jira);
+    let since = time::macros::datetime!(2026-09-01 9:00 UTC);
+    p.board_issues(&filter(), Some(since), None).await.unwrap();
+    let keys = p.board_keys(&filter()).await.unwrap();
+    assert_eq!(keys, [IssueKey::parse("ACME-6")], "every page");
+    let asked = searches(&jira);
+    assert!(
+        asked[0].contains("jql=filter+%3D+10012+AND+updated+%3E%3D+%222026-09-01+09%3A00%22&"),
+        "{asked:?}"
+    );
+    assert!(
+        asked[1].contains("ORDER+BY+priority+DESC&") && asked[1].contains("fields=key"),
+        "{asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_filter_opens_on_data_center_too() {
+    let jira = fake_jira(None).await;
+    let p = JiraProvider::new(JiraSettings { flavor: JiraFlavor::DataCenter, ..settings(&jira) });
+    let boards = p.boards().await.unwrap();
+    assert!(boards.iter().any(|b| b.id == filter()), "{boards:?}");
+    let page = p.board_issues(&filter(), None, None).await.unwrap();
+    assert_eq!((page.items.len(), page.next), (2, None));
+    let keys = p.board_keys(&filter()).await.unwrap();
+    assert_eq!(keys.len(), 2);
+    assert!(searches(&jira).iter().all(|r| r.starts_with("/rest/api/2/search?")));
+}
+
+/// A Jira that refuses its starred filters still lists its boards.
+#[tokio::test]
+async fn the_boards_are_listed_without_the_filters_when_those_fail() {
+    let jira = fake_jira_with(None, Some("/rest/api/3/filter/")).await;
+    let boards = provider(&jira).boards().await.unwrap();
+    assert_eq!(boards.len(), 2);
 }
 
 #[tokio::test]
@@ -1412,7 +1499,7 @@ async fn a_rate_limit_is_retried_twice_and_a_long_one_not_at_all() {
 
 #[test]
 fn a_page_with_no_issues_is_the_last() {
-    let empty = OffsetPage { start_at: 0, total: 5, issues: vec![] };
+    let empty = OffsetPage::<IssueDto> { start_at: 0, total: 5, issues: vec![] };
     assert_eq!(offset_page(&empty), None, "nothing came: no next page");
 }
 

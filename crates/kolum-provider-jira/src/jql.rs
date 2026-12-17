@@ -83,6 +83,12 @@ pub fn updated_since(t: OffsetDateTime) -> String {
     format!("updated >= \"{}\"", t.format(&format).unwrap_or_default())
 }
 
+/// The issues of a saved filter updated since then. By the filter's id:
+/// its own JQL may hold an `OR` or an `ORDER BY`, which a clause cannot follow.
+pub fn filter_since(id: &str, since: OffsetDateTime) -> String {
+    format!("filter = {id} AND {}", updated_since(since))
+}
+
 /// What a board's web view shows of its filter.
 #[derive(Debug, Clone, Default)]
 pub struct Scope {

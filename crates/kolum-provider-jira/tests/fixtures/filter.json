@@ -1,0 +1,14 @@
+{
+  "self": "https://acme.atlassian.net/rest/api/3/filter/10012",
+  "id": "10012",
+  "name": "My open bugs",
+  "description": "",
+  "owner": { "accountId": "5b10a2844c20165700ede21g", "displayName": "Ana Silva" },
+  "jql": "assignee = currentUser() AND type = Bug ORDER BY priority DESC",
+  "viewUrl": "https://acme.atlassian.net/issues/?filter=10012",
+  "searchUrl": "https://acme.atlassian.net/rest/api/3/search?jql=assignee+%3D+currentUser()",
+  "favourite": true,
+  "favouritedCount": 1,
+  "sharePermissions": [],
+  "subscriptions": { "size": 0, "items": [] }
+}

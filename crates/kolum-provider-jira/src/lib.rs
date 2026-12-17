@@ -28,8 +28,9 @@ use tokio::sync::OnceCell;
 const AGILE: &str = "/rest/agile/1.0";
 const PAGE: u64 = 100;
 const SEARCH_PAGE: u64 = 50;
-/// How long the development panel may hold back an issue's opening.
-const PANEL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long an extra may hold back what it comes with: the development
+/// panel an issue's opening, the starred filters the list of boards.
+const EXTRA_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// What a card, the picker and the detail need. Custom fields are added
 /// once known; `*all` would also bring every plugin's fields on every card.
 const FIELDS: &str = "summary,issuetype,status,priority,assignee,reporter,labels,parent,subtasks,\
@@ -46,6 +47,8 @@ pub struct JiraProvider {
     /// Each board's cutoff for completed issues, by board id, once the
     /// private API answered or refused it.
     cutoffs: std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
+    /// Each filter's JQL, by its id, as last read.
+    filters: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 /// The web issue view's field layout for one issue, and the fields its
@@ -61,6 +64,7 @@ impl JiraProvider {
             cloud: OnceCell::new(),
             scopes: Default::default(),
             cutoffs: Default::default(),
+            filters: Default::default(),
         }
     }
 
@@ -228,6 +232,61 @@ impl JiraProvider {
         scope
     }
 
+    async fn filter(&self, id: &str) -> Result<FilterDto> {
+        let dto: FilterDto = self.client.get(&format!("{}/filter/{id}", self.api()), &[]).await?;
+        self.filters.lock().unwrap().insert(id.into(), dto.jql.clone());
+        Ok(dto)
+    }
+
+    /// The filter's JQL: as last read with the filter, or read now.
+    async fn filter_jql(&self, id: &str) -> Result<String> {
+        let known = self.filters.lock().unwrap().get(id).cloned();
+        match known {
+            Some(jql) => Ok(jql),
+            None => Ok(self.filter(id).await?.jql),
+        }
+    }
+
+    /// The keys of the filter's issues, in the order of its JQL: the first
+    /// `FILTER_MAX`, all that is loaded of it.
+    async fn filter_keys(&self, id: &str) -> Result<Vec<IssueKey>> {
+        let jql = self.filter_jql(id).await?;
+        let mut keys = vec![];
+        let mut token = None;
+        loop {
+            let (page, next) =
+                self.search_page::<KeyOnly>(&jql, "key".into(), KEY_PAGE, token).await?;
+            keys.extend(page.into_iter().map(|i| IssueKey::parse(i.key)));
+            token = next;
+            if token.is_none() || keys.len() >= FILTER_MAX {
+                return Ok(keys);
+            }
+        }
+    }
+
+    /// The filters the user starred; none when Jira does not give them, or
+    /// not in time.
+    async fn starred_filters(&self) -> Vec<FilterDto> {
+        let path = format!("{}/filter/favourite", self.api());
+        let read = tokio::time::timeout(EXTRA_WAIT, self.client.get(&path, &[])).await;
+        read.unwrap_or_else(|_| Err(DomainError::Transport("no answer in time".into())))
+            .inspect_err(|e| tracing::warn!("the starred filters: {e}"))
+            .unwrap_or_default()
+    }
+
+    async fn agile_boards(&self) -> Result<Vec<BoardSummary>> {
+        let mut out = vec![];
+        loop {
+            let query = [("startAt", out.len().to_string()), ("maxResults", "50".to_string())];
+            let page: BoardPage = self.client.get(&format!("{AGILE}/board"), &query).await?;
+            let last = page.is_last || page.values.is_empty();
+            out.extend(page.values.iter().map(map::summary));
+            if last {
+                return Ok(out);
+            }
+        }
+    }
+
     /// The board's cutoff: the private API is asked until it answers or
     /// refuses, then not again in the session; a failure that may pass is
     /// asked again on the next sync.
@@ -311,7 +370,7 @@ pub fn rank_errors(answer: &serde_json::Value) -> Option<String> {
     (!refused.is_empty()).then(|| refused.join("; "))
 }
 
-fn offset_page(page: &OffsetPage) -> Option<PageToken> {
+fn offset_page<I>(page: &OffsetPage<I>) -> Option<PageToken> {
     let next = page.start_at + page.issues.len() as u64;
     (!page.issues.is_empty() && next < page.total).then(|| PageToken(next.to_string()))
 }
@@ -322,20 +381,19 @@ fn start_at(token: &Option<PageToken>) -> String {
 
 #[async_trait]
 impl BoardSource for JiraProvider {
+    /// The boards, then the filters the user starred: without those when
+    /// Jira does not give them.
     async fn boards(&self) -> Result<Vec<BoardSummary>> {
-        let mut out = vec![];
-        loop {
-            let query = [("startAt", out.len().to_string()), ("maxResults", "50".to_string())];
-            let page: BoardPage = self.client.get(&format!("{AGILE}/board"), &query).await?;
-            let last = page.is_last || page.values.is_empty();
-            out.extend(page.values.iter().map(map::summary));
-            if last {
-                return Ok(out);
-            }
-        }
+        let (boards, starred) = tokio::join!(self.agile_boards(), self.starred_filters());
+        let mut boards = boards?;
+        boards.extend(starred.iter().map(map::filter_summary));
+        Ok(boards)
     }
 
     async fn board(&self, id: &BoardId) -> Result<Board> {
+        if let Some(filter) = map::filter_id(id) {
+            return Ok(Board::of_filter(id.clone(), self.filter(filter).await?.name));
+        }
         let (summary_path, config_path) =
             (format!("{AGILE}/board/{id}"), format!("{AGILE}/board/{id}/configuration"));
         let (summary, config, done_cutoff) = tokio::join!(
@@ -363,6 +421,13 @@ impl BoardSource for JiraProvider {
         since: Option<OffsetDateTime>,
         token: Option<PageToken>,
     ) -> Result<Page<Issue>> {
+        if let Some(filter) = map::filter_id(id) {
+            let jql = match since {
+                Some(since) => jql::filter_since(filter, since),
+                None => self.filter_jql(filter).await?,
+            };
+            return self.issue_page(&jql, PAGE, token).await;
+        }
         let mut query = vec![
             ("startAt", start_at(&token)),
             ("maxResults", PAGE.to_string()),
@@ -377,6 +442,9 @@ impl BoardSource for JiraProvider {
 
     /// Only the keys, a thousand to a page, in the board's scope.
     async fn board_keys(&self, id: &BoardId) -> Result<Vec<IssueKey>> {
+        if let Some(filter) = map::filter_id(id) {
+            return self.filter_keys(filter).await;
+        }
         let scope = self.scope(id).await?;
         let jql = jql::board_issues(&scope, None);
         let mut keys = vec![];
@@ -387,10 +455,9 @@ impl BoardSource for JiraProvider {
                 ("fields", "key".to_string()),
             ];
             query.extend(jql.clone().map(|jql| ("jql", jql)));
-            let page: KeyPage =
+            let page: OffsetPage<KeyOnly> =
                 self.client.get(&format!("{AGILE}/board/{id}/issue"), &query).await?;
-            let next = page.start_at + page.issues.len() as u64;
-            let last = page.issues.is_empty() || next >= page.total;
+            let last = offset_page(&page).is_none();
             keys.extend(page.issues.into_iter().map(|i| IssueKey::parse(i.key)));
             if last {
                 return Ok(keys);
@@ -409,26 +476,12 @@ struct Histories {
     histories: Vec<HistoryDto>,
 }
 
-/// A page of a board's issues with only their keys.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct KeyPage {
-    start_at: u64,
-    total: u64,
-    issues: Vec<KeyOnly>,
-}
-
-#[derive(serde::Deserialize)]
-struct KeyOnly {
-    key: String,
-}
-
 #[derive(serde::Deserialize)]
 struct IdOnly {
     id: String,
 }
 
-/// The most keys Jira gives in one page of a board.
+/// The most keys Jira gives in one page of a board or of a search.
 const KEY_PAGE: u64 = 1000;
 
 /// The most keys Jira's bulkfetch takes in one request.
@@ -479,12 +532,12 @@ impl IssueReader for JiraProvider {
     /// The development panel's items, then the remote links, each source
     /// failing on its own: an error only when neither answers. The panel's
     /// API is undocumented, and the issue's opening waits on it: it gets
-    /// `PANEL_WAIT`.
+    /// `EXTRA_WAIT`.
     async fn external_links(&self, key: &IssueKey) -> Result<Vec<ExternalLink>> {
         let path = format!("{}/issue/{key}/remotelink", self.api());
         let (remote, development) = tokio::join!(
             self.client.get::<Vec<external::RemoteLink>>(&path, &[]),
-            tokio::time::timeout(PANEL_WAIT, self.development(key)),
+            tokio::time::timeout(EXTRA_WAIT, self.development(key)),
         );
         let development =
             development.unwrap_or_else(|_| Err(DomainError::Transport("no answer in time".into())));
@@ -586,29 +639,45 @@ impl IssueSearch for JiraProvider {
 
 impl JiraProvider {
     async fn search_jql(&self, query: &Query, token: Option<PageToken>) -> Result<Page<Issue>> {
-        let Some(jql) = self.jql(query).await? else {
-            return Ok(Page { items: vec![], next: None });
-        };
-        let mut params = vec![
-            ("jql", jql),
-            ("maxResults", SEARCH_PAGE.to_string()),
-            ("fields", self.fields_param().await?),
-        ];
+        match self.jql(query).await? {
+            Some(jql) => self.issue_page(&jql, SEARCH_PAGE, token).await,
+            None => Ok(Page { items: vec![], next: None }),
+        }
+    }
+
+    async fn issue_page(
+        &self,
+        jql: &str,
+        max: u64,
+        token: Option<PageToken>,
+    ) -> Result<Page<Issue>> {
+        let (dtos, next) = self.search_page(jql, self.fields_param().await?, max, token).await?;
+        Ok(Page { items: self.issues(&dtos).await?, next })
+    }
+
+    /// One page of a JQL search, `max` issues at most, each with `fields`.
+    async fn search_page<I: serde::de::DeserializeOwned>(
+        &self,
+        jql: &str,
+        fields: String,
+        max: u64,
+        token: Option<PageToken>,
+    ) -> Result<(Vec<I>, Option<PageToken>)> {
+        let mut params =
+            vec![("jql", jql.to_string()), ("maxResults", max.to_string()), ("fields", fields)];
         match self.settings.flavor {
             JiraFlavor::Cloud => {
                 params.extend(token.map(|t| ("nextPageToken", t.0)));
-                let page: TokenPage =
+                let page: TokenPage<I> =
                     self.client.get(&format!("{}/search/jql", self.api()), &params).await?;
-                Ok(Page {
-                    next: page.next_page_token.map(PageToken),
-                    items: self.issues(&page.issues).await?,
-                })
+                Ok((page.issues, page.next_page_token.map(PageToken)))
             }
             JiraFlavor::DataCenter => {
                 params.push(("startAt", start_at(&token)));
-                let page: OffsetPage =
+                let page: OffsetPage<I> =
                     self.client.get(&format!("{}/search", self.api()), &params).await?;
-                Ok(Page { next: offset_page(&page), items: self.issues(&page.issues).await? })
+                let next = offset_page(&page);
+                Ok((page.issues, next))
             }
         }
     }

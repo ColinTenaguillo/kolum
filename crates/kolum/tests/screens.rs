@@ -3830,6 +3830,66 @@ async fn shift_j_and_k_move_a_card_within_its_column() {
     assert_eq!(sent[0].2, kolum_app::Write::Rank(Rank::After(last)), "a count stops at the end");
 }
 
+/// The demo board's issues as a starred filter gives them: one list, in
+/// the order of its query.
+async fn filter_list() -> App {
+    let mut snapshot = load_board(&FakeProvider::new(), None).await.unwrap();
+    snapshot.board =
+        kolum_domain::Board::of_filter(kolum_domain::BoardId::new("f"), "My bugs".into());
+    snapshot.issues.reverse();
+    let mut app = loaded().await;
+    app.on_event(Event::BoardLoaded { snapshot, fresh: true, request: 1 });
+    app.take_effects();
+    app
+}
+
+/// No column says an issue's status there, so each card does.
+#[tokio::test]
+async fn a_filter_is_one_list_whose_cards_say_their_status() {
+    let mut app = filter_list().await;
+    insta::assert_snapshot!(screen(&mut app, 100, 30));
+    let issues = load_board(&FakeProvider::new(), None).await.unwrap().issues;
+    press(&mut app, "gg");
+    assert_eq!(selected(&app), issues.last().unwrap().key.as_str(), "the filter's order");
+    press(&mut app, "G");
+    assert_eq!(selected(&app), issues[0].key.as_str(), "every issue, whatever its status");
+    press(&mut app, "<CR>");
+    assert_eq!(app.open_issue(), Some(&issues[0].key), "opens as on a board");
+}
+
+/// A filter that matches more than is loaded says that it is cut.
+#[tokio::test]
+async fn a_filter_cut_short_says_so() {
+    let mut app = filter_list().await;
+    let whole = screen(&mut app, 100, 30);
+    assert!(whole.contains("Filter · 40 issues"), "{whole}");
+    let mut snapshot = load_board(&FakeProvider::new(), None).await.unwrap();
+    snapshot.board =
+        kolum_domain::Board::of_filter(kolum_domain::BoardId::new("f"), "My bugs".into());
+    let issue = snapshot.issues[0].clone();
+    snapshot.issues = (0..kolum_domain::FILTER_MAX)
+        .map(|n| kolum_domain::Issue { key: IssueKey::parse(format!("ACME-{n}")), ..issue.clone() })
+        .collect();
+    app.on_event(Event::BoardLoaded { snapshot, fresh: true, request: 1 });
+    let cut = screen(&mut app, 100, 30);
+    assert!(cut.contains("Filter · first 1000 issues"), "{cut}");
+}
+
+/// The order is the query's and the sprints a board's: neither is the
+/// filter's to change, and nothing is sent.
+#[tokio::test]
+async fn a_filter_ranks_no_card_and_offers_no_sprint() {
+    let mut app = filter_list().await;
+    press(&mut app, "J");
+    assert!(app.take_effects().is_empty());
+    assert!(screen(&mut app, 160, 40).contains("A filter keeps the order of its query"));
+    press(&mut app, "/ACME-10<CR>");
+    edit_field(&mut app, "sprint").await;
+    let asked = app.take_effects();
+    assert!(!asked.iter().any(|e| matches!(e, Effect::Send(Command::Sprints(_)))), "{asked:?}");
+    assert!(screen(&mut app, 160, 40).contains("A filter has no sprints: open the issue's board"));
+}
+
 #[tokio::test]
 async fn with_swimlanes_a_card_stays_in_its_lane() {
     let mut app = loaded().await;

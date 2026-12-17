@@ -12,7 +12,7 @@ mod ports;
 mod query;
 pub mod rich_text;
 
-pub use board::{Board, BoardKind, BoardSummary, Column, Project};
+pub use board::{Board, BoardKind, BoardSummary, Column, FILTER_MAX, Project};
 pub use error::{DomainError, Result};
 pub use ids::{BoardId, FieldId, IssueId, IssueKey, LinkId, StatusId, TransitionId, UserId};
 pub use issue::{

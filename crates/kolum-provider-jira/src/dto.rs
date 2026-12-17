@@ -67,11 +67,19 @@ pub struct IdDto {
     pub id: String,
 }
 
+/// A saved filter: `/filter/{id}`, and each of `/filter/favourite`.
+#[derive(Debug, Deserialize)]
+pub struct FilterDto {
+    pub id: String,
+    pub name: String,
+    pub jql: String,
+}
+
 /// `/board/{id}/issue` and v2 `/search`: offset pages.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OffsetPage {
-    pub issues: Vec<IssueDto>,
+pub struct OffsetPage<I = IssueDto> {
+    pub issues: Vec<I>,
     pub start_at: u64,
     pub total: u64,
 }
@@ -79,9 +87,15 @@ pub struct OffsetPage {
 /// v3 `/search/jql`: cursor pages.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TokenPage {
-    pub issues: Vec<IssueDto>,
+pub struct TokenPage<I> {
+    pub issues: Vec<I>,
     pub next_page_token: Option<String>,
+}
+
+/// An issue of a page asked only for its keys.
+#[derive(Debug, Deserialize)]
+pub struct KeyOnly {
+    pub key: String,
 }
 
 #[derive(Debug, Deserialize)]
