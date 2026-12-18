@@ -379,3 +379,139 @@ async fn the_sso_bug_points_at_a_merge_request_and_a_runbook() {
     let gone = p.external_links(&IssueKey::parse("ACME-999")).await;
     assert!(matches!(gone, Err(DomainError::NotFound(_))), "{gone:?}");
 }
+
+const COMPLETED: IssueAction = IssueAction::Close(Some(CloseReason::Completed));
+const NOT_PLANNED: IssueAction = IssueAction::Close(Some(CloseReason::NotPlanned));
+
+async fn open_on(p: &FakeProvider, key: &str) -> Vec<IssueAction> {
+    p.actions(&IssueKey::parse(key)).await.unwrap()
+}
+
+#[tokio::test]
+async fn what_is_open_differs_from_card_to_card() {
+    use IssueAction::*;
+    let p = FakeProvider::new();
+    assert!(p.capabilities().supports(Capability::Actions));
+    let (archive, delete) = (Archive { subtasks: vec![] }, Delete { subtasks: vec![] });
+    let bug = [Watch, Vote, COMPLETED, NOT_PLANNED, Lock, Pin, archive.clone(), delete.clone()];
+    assert_eq!(open_on(&p, "ACME-5").await, bug);
+    let mine = [Watch, COMPLETED, NOT_PLANNED, archive.clone(), delete];
+    assert_eq!(open_on(&p, "ACME-9").await, mine, "no vote on one's own");
+    let done = [Watch, Vote, COMPLETED, NOT_PLANNED, archive];
+    assert_eq!(open_on(&p, "ACME-8").await, done, "what is done is not deleted");
+    let gone = p.actions(&IssueKey::parse("ACME-999")).await;
+    assert!(matches!(gone, Err(DomainError::NotFound(_))), "{gone:?}");
+}
+
+#[tokio::test]
+async fn each_action_done_offers_its_undo() {
+    use IssueAction::*;
+    let pairs = [
+        (Watch, Unwatch),
+        (Vote, Unvote),
+        (COMPLETED, Reopen),
+        (NOT_PLANNED, Reopen),
+        (Lock, Unlock),
+        (Pin, Unpin),
+    ];
+    let p = FakeProvider::new();
+    let key = IssueKey::parse("ACME-5");
+    let before = open_on(&p, "ACME-5").await;
+    for (action, undo) in pairs {
+        assert!(matches!(p.act(&key, &undo).await, Err(DomainError::Conflict(_))), "{undo:?}");
+        p.act(&key, &action).await.unwrap();
+        let of_kind: Vec<IssueAction> = open_on(&p, "ACME-5").await;
+        let of_kind: Vec<_> = of_kind.iter().filter(|a| a.kind() == action.kind()).collect();
+        assert_eq!(of_kind, [&undo]);
+        p.act(&key, &undo).await.unwrap();
+        assert_eq!(open_on(&p, "ACME-5").await, before, "{undo:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_archived_issue_leaves_the_board_and_comes_back() {
+    let p = FakeProvider::new();
+    let (key, child) = (IssueKey::parse("ACME-5"), IssueKey::parse("ACME-21"));
+    p.add_subtask(&key, &child);
+    let holds = |issues: &[Issue], key: &IssueKey| issues.iter().any(|i| &i.key == key);
+    let query = Query::Filter(Filter { text: Some("ACME-5".into()), ..Filter::default() });
+
+    p.act(&key, &IssueAction::Archive { subtasks: vec![child.clone()] }).await.unwrap();
+    let board = all_board_issues(&p).await;
+    assert!(!holds(&board, &key) && !holds(&board, &child), "with its sub-task");
+    assert!(!holds(&p.search(&query, None).await.unwrap().items, &key));
+    assert_eq!(open_on(&p, "ACME-5").await, [IssueAction::Unarchive]);
+
+    let before = time::OffsetDateTime::now_utc();
+    p.act(&key, &IssueAction::Unarchive).await.unwrap();
+    let changed = p.board_issues(&board_id(), Some(before), None).await.unwrap().items;
+    assert!(holds(&changed, &key) && holds(&changed, &child), "a sync finds both again");
+}
+
+#[tokio::test]
+async fn a_deletion_takes_the_subtasks_along() {
+    let p = FakeProvider::new();
+    let [key, child, other] = ["ACME-5", "ACME-21", "ACME-6"].map(IssueKey::parse);
+    p.add_subtask(&key, &child);
+    let kind = p.link_types().await.unwrap().remove(0);
+    p.link(&other, &NewLink { kind, outward: true, other: child.clone() }).await.unwrap();
+    let delete = IssueAction::Delete { subtasks: vec![child.clone()] };
+    assert!(open_on(&p, "ACME-5").await.contains(&delete));
+    assert_eq!(p.issue(&child).await.unwrap().parent.unwrap().key, key);
+
+    let unnamed = p.act(&key, &IssueAction::Delete { subtasks: vec![] }).await;
+    assert!(matches!(unnamed, Err(DomainError::Conflict(_))), "{unnamed:?}");
+    p.act(&key, &delete).await.unwrap();
+    for gone in [&key, &child] {
+        assert!(matches!(p.issue(gone).await, Err(DomainError::NotFound(_))), "{gone}");
+        assert!(p.comments(gone).await.unwrap().is_empty());
+        assert!(p.activity(gone).await.unwrap().is_empty());
+    }
+    assert!(!p.activity(&other).await.unwrap().is_empty(), "the others keep theirs");
+    assert!(p.issue(&other).await.unwrap().links.is_empty(), "nor what pointed at them");
+
+    // A number is never given twice: the next issue is none of the others.
+    let new = p.clone_issue(&other).await.unwrap();
+    assert_eq!(new.key.as_str(), "ACME-45");
+}
+
+/// As on Jira: watching changes nothing others see, so no sync reports it,
+/// and the board's copy does not say it.
+#[tokio::test]
+async fn watching_shows_on_the_issue_and_not_on_the_boards_copy() {
+    let p = FakeProvider::new();
+    let key = IssueKey::parse("ACME-5");
+    let before = p.issue(&key).await.unwrap();
+    assert_eq!(before.watched, Some(false));
+    p.act(&key, &IssueAction::Watch).await.unwrap();
+    let after = p.issue(&key).await.unwrap();
+    assert_eq!((after.watched, after.updated), (Some(true), before.updated));
+    let mut in_full = vec![];
+    p.issues_in_full(std::slice::from_ref(&key), &mut |b| in_full.extend(b)).await.unwrap();
+    assert_eq!(in_full[0].issue.watched, Some(true));
+    assert!(all_board_issues(&p).await.iter().all(|i| i.watched.is_none()));
+}
+
+#[tokio::test]
+async fn the_demo_says_how_many_issues_were_asked_for_at_once() {
+    let p = std::sync::Arc::new(FakeProvider::new());
+    open_on(&p, "ACME-5").await;
+    assert_eq!(p.most_actions_read_at_once(), 1);
+    let reads = ["ACME-5", "ACME-6", "ACME-8"].map(|key| {
+        let p = p.clone();
+        tokio::spawn(async move { open_on(&p, key).await })
+    });
+    for read in reads {
+        read.await.unwrap();
+    }
+    assert_eq!(p.most_actions_read_at_once(), 3);
+}
+
+#[tokio::test]
+async fn a_deleted_subtask_leaves_its_parent() {
+    let p = FakeProvider::new();
+    let (key, child) = (IssueKey::parse("ACME-5"), IssueKey::parse("ACME-21"));
+    p.add_subtask(&key, &child);
+    p.act(&child, &IssueAction::Delete { subtasks: vec![] }).await.unwrap();
+    assert!(p.issue(&key).await.unwrap().subtasks.is_empty());
+}
