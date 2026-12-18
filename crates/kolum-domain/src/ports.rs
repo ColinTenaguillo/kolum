@@ -2,6 +2,7 @@
 //! so a read-only adapter is honest about it: what it cannot do it answers
 //! with `Unsupported`, and says so up front in `Capabilities`.
 
+use crate::action::IssueAction;
 use crate::board::{Board, BoardSummary};
 use crate::error::Result;
 use crate::ids::{BoardId, IssueKey, LinkId, TransitionId, UserId};
@@ -56,6 +57,9 @@ pub enum Capability {
     /// What an issue points at outside the tracker: merge requests,
     /// branches, commits, web links.
     ExternalLinks,
+    /// An issue says what can be done to it as a whole: see
+    /// [`IssueActions`].
+    Actions,
 }
 
 /// An issue with its comments and history, read along with others. On a
@@ -207,6 +211,20 @@ pub trait IssueWriter: Send + Sync {
     }
 }
 
+/// What can be done to an issue as a whole. The issue says, not the
+/// provider: the right to delete one, or whether it is closed, is its own.
+#[async_trait]
+pub trait IssueActions: Send + Sync {
+    /// What the user may do to the issue now.
+    async fn actions(&self, _key: &IssueKey) -> Result<Vec<IssueAction>> {
+        Err(crate::DomainError::Unsupported(Capability::Actions))
+    }
+
+    async fn act(&self, _key: &IssueKey, _action: &IssueAction) -> Result<()> {
+        Err(crate::DomainError::Unsupported(Capability::Actions))
+    }
+}
+
 #[async_trait]
 pub trait UserDirectory: Send + Sync {
     async fn me(&self) -> Result<User>;
@@ -220,7 +238,9 @@ pub trait UserDirectory: Send + Sync {
 }
 
 /// Everything the application needs from one provider instance.
-pub trait Provider: BoardSource + IssueReader + IssueSearch + IssueWriter + UserDirectory {
+pub trait Provider:
+    BoardSource + IssueReader + IssueSearch + IssueWriter + IssueActions + UserDirectory
+{
     /// Lower-case and stable: it names the cache directory.
     fn name(&self) -> &str;
     fn capabilities(&self) -> Capabilities;
@@ -235,6 +255,7 @@ pub trait Provider: BoardSource + IssueReader + IssueSearch + IssueWriter + User
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DomainError;
     use std::future::Future;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
@@ -263,6 +284,9 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl IssueActions for TwoPages {}
+
     /// Nothing here waits on I/O, so one poll finishes it.
     fn now<T>(future: impl Future<Output = T>) -> T {
         match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
@@ -276,6 +300,14 @@ mod tests {
         let caps = Capabilities::new([Capability::Write]);
         assert!(caps.supports(Capability::Write));
         assert!(!caps.supports(Capability::Sprints));
+    }
+
+    #[test]
+    fn a_provider_with_no_actions_says_so() {
+        let key = IssueKey::parse("PROJ-1");
+        let none = DomainError::Unsupported(Capability::Actions);
+        assert_eq!(now(TwoPages.actions(&key)), Err(none.clone()));
+        assert_eq!(now(TwoPages.act(&key, &IssueAction::Watch)), Err(none));
     }
 
     #[test]

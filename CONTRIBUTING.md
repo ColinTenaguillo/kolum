@@ -43,7 +43,7 @@ network. A provider is a crate implementing the ports, plus one line in the
 - **Provider**: one tracker instance behind the ports (the fake one, Jira,
   GitHub Projects).
 - **Port**: a trait the domain defines and a provider implements:
-  `BoardSource`, `IssueReader`, `IssueSearch`, `IssueWriter`,
+  `BoardSource`, `IssueReader`, `IssueSearch`, `IssueWriter`, `IssueActions`,
   `UserDirectory`.
 - **Capabilities**: what a provider can do (sprints, epics, native queries,
   writes…). The UI hides the rest instead of failing.
@@ -62,6 +62,9 @@ network. A provider is a crate implementing the ports, plus one line in the
   binding in a specific context wins over `global`.
 - **Action**: a named thing a key does (`move_card_right`). The name is all the
   config knows.
+- **Issue action**: something done to an issue as a whole (watch, close,
+  delete…). The provider says which are open on an issue; a key's **action**
+  asks for one.
 - **Picker**: the fuzzy chooser. A **source** supplies its items, preview and
   actions.
 

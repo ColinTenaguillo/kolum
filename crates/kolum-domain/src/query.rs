@@ -147,6 +147,7 @@ pub(crate) mod tests {
             fields: vec![],
             url: None,
             attachments: vec![],
+            watched: None,
         }
     }
 

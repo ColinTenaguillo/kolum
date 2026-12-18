@@ -215,6 +215,7 @@ fn issue(row: &data::Row) -> Issue {
         ],
         url: Some(format!("{SITE}/browse/{}", key(row.n))),
         attachments: attachments(row.n),
+        watched: None,
     }
 }
 
@@ -763,6 +764,9 @@ impl IssueWriter for FakeProvider {
         self.create(new).await
     }
 }
+
+#[async_trait]
+impl IssueActions for FakeProvider {}
 
 #[async_trait]
 impl UserDirectory for FakeProvider {

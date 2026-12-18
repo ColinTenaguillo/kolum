@@ -274,6 +274,10 @@ pub struct Issue {
     /// Where the issue lives in the provider's web app.
     pub url: Option<String>,
     pub attachments: Vec<Attachment>,
+    /// Whether the user follows it; `None` when this copy does not carry
+    /// it: a Jira board's does not, nor do issues kept before this was read.
+    #[serde(default)]
+    pub watched: Option<bool>,
 }
 
 /// A file on an issue. Its bytes come through `UserDirectory::image`, with

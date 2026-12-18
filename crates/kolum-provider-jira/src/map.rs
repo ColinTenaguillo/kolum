@@ -575,6 +575,7 @@ pub fn issue(dto: &IssueDto, ctx: &Ctx) -> Result<Issue> {
                 size: a.size,
             })
             .collect(),
+        watched: None,
     })
 }
 
