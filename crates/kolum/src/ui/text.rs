@@ -6,6 +6,11 @@ pub fn width(s: &str) -> usize {
     s.width()
 }
 
+/// `1 issue`, `3 issues`.
+pub fn plural(n: usize, what: &str) -> String {
+    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
+}
+
 /// Cuts to `max` cells, ending in `…` when anything was cut, with no
 /// space before it.
 pub fn truncate(s: &str, max: usize) -> String {

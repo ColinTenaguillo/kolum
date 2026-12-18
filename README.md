@@ -45,8 +45,8 @@ and issues laid out like the web app.
   with a preview and remote search (raw JQL with `!`)
 - Move, assign, comment, edit and clone, on screen before the tracker answers
   and undone with its own message if it refuses
-- Watch, vote, close, lock, pin and archive, offered where the tracker allows
-  it
+- Watch, vote, close, lock, pin, archive and delete, offered where the tracker
+  allows it
 - Edit titles, descriptions and comments as Markdown in `$EDITOR`, and any
   other field its own way
 - `@name` or `@"first last"` in a comment mentions whoever it names on Jira
@@ -221,8 +221,9 @@ issues for one action, `Ctrl-Space` switches between local and remote,
 | `E` (issue view) | Edit any field the issue lets you set, each its own way |
 | `Space l` · `Space L` (issue view) | Link the issue to another: a relation, then the issue, by key or search · remove one of its links (Jira) |
 | `w` · `Space m` | Watch the issue, or stop · everything that can be done to it, on a card, the open issue or a range; `vote`, `close_issue`, `lock`, `pin` and `archive` run from `Space p`, `:` or a key of your own |
+| `dd` | Delete the issue, or the range, once confirmed: `y` deletes, `n` `Enter` `q` `Esc` do not |
 | `c` · `C` | Create an issue in `$EDITOR` · clone the card |
-| `v` | Visual mode: a range of cards for one action (`t` `H` `L` `w` `Space m` `Space a` `yy` `C`) |
+| `v` | Visual mode: a range of cards for one action (`t` `H` `L` `w` `Space m` `dd` `Space a` `yy` `C`) |
 
 ### The rest
 
@@ -260,8 +261,9 @@ view shows, in its order, and elsewhere every field the issue fills.
 ### Keys
 
 Any binding moves by action name, per context: `global`, `board`, `visual`,
-`detail`, `viewer`, `help`, `picker`, `picker_insert` or `command`. Bindings with a modifier also
-work while typing in a picker. `Space p` lists the names.
+`detail`, `viewer`, `help`, `picker`, `picker_insert`, `command` or `confirm`,
+the box `dd` opens, which inherits nothing from `global`. Bindings with a
+modifier also work while typing in a picker. `Space p` lists the names.
 
 ```toml
 [keys]
@@ -306,8 +308,9 @@ list.
 | The last board of each profile, and its issues | `~/.cache/kolum/<profile>/` |
 | Log | `~/.cache/kolum/kolum.log`, never the screen; `--debug` raises the level |
 
-An issue not read for 30 days leaves the cache. Jira's credentials only go
-with avatar requests to the Jira site itself.
+An issue not read for 30 days leaves the cache; a deleted one, at once, though
+its title stays in the issues it was linked to until they are read again. Jira's
+credentials only go with avatar requests to the Jira site itself.
 
 ## Known limits
 

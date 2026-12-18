@@ -296,6 +296,20 @@ pub struct ActionChoice {
     pub choices: Vec<Choice>,
 }
 
+/// The action, how many of the issues it is open on, when not all, and
+/// what goes along.
+pub fn choice_name(choice: &Choice) -> String {
+    let some =
+        (choice.on.len() < choice.of).then(|| format!("{} of {}", choice.on.len(), choice.of));
+    let along = match choice.subtasks().len() {
+        0 => None,
+        n => Some(format!("with {}", super::text::plural(n, "sub-task"))),
+    };
+    let more: Vec<String> = some.into_iter().chain(along).collect();
+    let more = if more.is_empty() { "".into() } else { format!(" ({})", more.join(", ")) };
+    format!("{}{more}", action_name(choice.action()))
+}
+
 impl PickerSource for ActionChoice {
     type Item = Choice;
 
@@ -307,19 +321,8 @@ impl PickerSource for ActionChoice {
         self.choices.clone()
     }
 
-    /// How many of the issues it is open on, when not all, and what goes
-    /// along.
     fn haystack(&self, choice: &Self::Item) -> String {
-        let some =
-            (choice.on.len() < choice.of).then(|| format!("{} of {}", choice.on.len(), choice.of));
-        let along = match choice.subtasks().len() {
-            0 => None,
-            1 => Some("with 1 sub-task".to_string()),
-            n => Some(format!("with {n} sub-tasks")),
-        };
-        let more: Vec<String> = some.into_iter().chain(along).collect();
-        let more = if more.is_empty() { "".into() } else { format!(" ({})", more.join(", ")) };
-        format!("{}{more}", action_name(choice.action()))
+        choice_name(choice)
     }
 
     fn act(&self, choices: &[Self::Item], action: Action) -> Option<Pick> {
