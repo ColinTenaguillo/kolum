@@ -710,6 +710,8 @@ impl App {
             Event::Transitions { key, result } => self.on_transitions(key, result),
             Event::EditableFields { key, result } => self.open_field_picker(key, result),
             Event::LinkTypes { key, result } => self.open_relation_picker(key, result),
+            // Nothing on the screen asks for these yet.
+            Event::Actions(_) | Event::Deleted { .. } => {}
             Event::Sprints(result) => self.open_sprint_picker(result),
             Event::Written { op, key, issue } => self.written(op, key, issue.as_deref()),
             Event::WriteFailed { op, key, error } => self.write_failed(op, key, error),
