@@ -5,6 +5,7 @@
 //! and cloning. Data Center's rich text is wiki markup, read by `wiki` and
 //! written as Markdown until it has a writer of its own.
 
+mod actions;
 mod adf;
 mod client;
 mod dto;
@@ -42,6 +43,7 @@ pub struct JiraProvider {
     ctx: OnceCell<Ctx>,
     /// The site's id for Atlassian's GraphQL gateway.
     cloud: OnceCell<String>,
+    session: OnceCell<actions::Session>,
     /// What each board shows of its filter, by board id, as last read.
     scopes: std::sync::Mutex<std::collections::HashMap<String, jql::Scope>>,
     /// Each board's cutoff for completed issues, by board id, once the
@@ -62,6 +64,7 @@ impl JiraProvider {
             settings,
             ctx: OnceCell::new(),
             cloud: OnceCell::new(),
+            session: OnceCell::new(),
             scopes: Default::default(),
             cutoffs: Default::default(),
             filters: Default::default(),
@@ -105,11 +108,12 @@ impl JiraProvider {
     }
 
     /// How this Jira names a user: Cloud by account id, Data Center by
-    /// user name.
-    fn user_key(&self) -> &'static str {
+    /// user name, called `server` there: `name` in a body, `username` in a
+    /// query.
+    fn user_key(&self, server: &'static str) -> &'static str {
         match self.settings.flavor {
             JiraFlavor::Cloud => "accountId",
-            JiraFlavor::DataCenter => "name",
+            JiraFlavor::DataCenter => server,
         }
     }
 
@@ -725,7 +729,7 @@ impl IssueWriter for JiraProvider {
     /// Cloud names a user by account id, Data Center by user name; `null`
     /// unassigns either way.
     async fn assign(&self, key: &IssueKey, user: Option<&UserId>) -> Result<()> {
-        let body = json!({ self.user_key(): user.map(|u| u.as_str()) });
+        let body = json!({ self.user_key("name"): user.map(|u| u.as_str()) });
         self.client
             .send(Method::PUT, &format!("{}/issue/{key}/assignee", self.api()), &body)
             .await
@@ -753,7 +757,7 @@ impl IssueWriter for JiraProvider {
     async fn update(&self, key: &IssueKey, update: IssueUpdate) -> Result<()> {
         let mut fields = self.member_fields(&update);
         let ctx = self.ctx().await?;
-        let user_key = self.user_key();
+        let user_key = self.user_key("name");
         for edit in &update.fields {
             let id = edit.provider_id.to_string();
             let schema = ctx
@@ -823,7 +827,7 @@ impl IssueWriter for JiraProvider {
 
     async fn unlink(&self, _key: &IssueKey, id: &LinkId) -> Result<()> {
         let path = format!("{}/issueLink/{id}", self.api());
-        self.client.delete(&path).await.map(|_| ())
+        self.client.delete(&path, &[]).await.map(|_| ())
     }
 
     async fn clone_issue(&self, key: &IssueKey) -> Result<Issue> {
@@ -838,9 +842,6 @@ impl IssueWriter for JiraProvider {
         self.create(new).await
     }
 }
-
-#[async_trait]
-impl IssueActions for JiraProvider {}
 
 #[async_trait]
 impl UserDirectory for JiraProvider {
@@ -893,6 +894,7 @@ impl Provider for JiraProvider {
                 ChangedSince,
                 Links,
                 ExternalLinks,
+                Actions,
             ]
             .into_iter()
             // shortcut: Data Center's bulk read is not known; declare it there once one is.

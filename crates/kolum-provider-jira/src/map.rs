@@ -575,7 +575,7 @@ pub fn issue(dto: &IssueDto, ctx: &Ctx) -> Result<Issue> {
                 size: a.size,
             })
             .collect(),
-        watched: None,
+        watched: f.get("watches").and_then(|w| w["isWatching"].as_bool()),
     })
 }
 
