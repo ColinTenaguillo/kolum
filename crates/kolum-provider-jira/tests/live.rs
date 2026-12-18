@@ -5,8 +5,9 @@
 //! KOLUM_JIRA_BOARD=3 cargo test -p kolum-provider-jira --test live -- --ignored --nocapture
 //! ```
 //!
-//! The writes test only changes what it then puts back (a status, the
-//! assignee, the title), and runs only with KOLUM_LIVE_WRITES=1.
+//! The writes tests only change what they then put back (a status, the
+//! assignee, the title, watching, a vote) and delete only the issue they
+//! made. They run only with KOLUM_LIVE_WRITES=1.
 
 use kolum_domain::*;
 use kolum_provider_jira::JiraProvider;
@@ -18,6 +19,14 @@ fn provider() -> (JiraProvider, BoardId) {
     table.insert("email".into(), var("KOLUM_JIRA_EMAIL").into());
     let board = var("KOLUM_JIRA_BOARD");
     (JiraProvider::from_profile(&table).unwrap(), BoardId::new(board))
+}
+
+fn may_write() -> bool {
+    let may = std::env::var("KOLUM_LIVE_WRITES").as_deref() == Ok("1");
+    if !may {
+        eprintln!("KOLUM_LIVE_WRITES=1 is not set: nothing written");
+    }
+    may
 }
 
 async fn all_issues(p: &JiraProvider, board: &BoardId) -> Vec<Issue> {
@@ -120,8 +129,7 @@ async fn reads_a_real_board() {
 #[tokio::test]
 #[ignore]
 async fn writes_and_puts_back() {
-    if std::env::var("KOLUM_LIVE_WRITES").as_deref() != Ok("1") {
-        eprintln!("KOLUM_LIVE_WRITES=1 is not set: nothing written");
+    if !may_write() {
         return;
     }
     let (p, id) = provider();
@@ -190,6 +198,52 @@ async fn writes_and_puts_back() {
         .unwrap();
     assert_eq!(p.issue(&key).await.unwrap().title, issue.title);
     eprintln!("title: round trip done");
+}
+
+#[tokio::test]
+#[ignore]
+async fn actions_and_put_back() {
+    use IssueAction::*;
+    if !may_write() {
+        return;
+    }
+    let (p, id) = provider();
+    let issues = all_issues(&p, &id).await;
+    let key = &issues.first().expect("an issue to write to").key;
+    let offered = p.actions(key).await.unwrap();
+    eprintln!("{key} offers {offered:?}");
+    for (there, back) in [(Watch, Unwatch), (Vote, Unvote)] {
+        let (first, then) = match &offered {
+            o if o.contains(&there) => (there, back),
+            o if o.contains(&back) => (back, there),
+            _ => continue,
+        };
+        p.act(key, &first).await.unwrap();
+        let now = p.actions(key).await.unwrap();
+        assert!(now.contains(&then) && !now.contains(&first), "{first:?}: {now:?}");
+        p.act(key, &then).await.unwrap();
+        assert_eq!(p.actions(key).await.unwrap(), offered);
+        eprintln!("{first:?}, and back");
+    }
+
+    // One of its own to delete.
+    let plain = |i: &&Issue| !matches!(i.kind.kind, IssueKind::Epic | IssueKind::Subtask);
+    let like = issues.iter().find(plain).expect("an issue that is neither an epic nor a sub-task");
+    let made = p
+        .create(NewIssue {
+            project: like.key.project().unwrap().into(),
+            kind: like.kind.clone(),
+            title: "kolum live test, safe to delete".into(),
+            description: RichText::default(),
+            parent: None,
+        })
+        .await
+        .unwrap();
+    let delete = Delete { subtasks: vec![] };
+    assert!(p.actions(&made.key).await.unwrap().contains(&delete), "{} stays: delete it", made.key);
+    p.act(&made.key, &delete).await.unwrap();
+    assert!(matches!(p.issue(&made.key).await, Err(DomainError::NotFound(_))));
+    eprintln!("{} made and deleted", made.key);
 }
 
 /// Whether the board's order becomes `expected` within ten seconds.

@@ -75,11 +75,11 @@ impl Client {
     }
 
     /// A removal, with no body.
-    pub async fn delete(&self, path: &str) -> Result<Value> {
-        self.request(Method::DELETE, path, &[], None).await
+    pub async fn delete(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
+        self.request(Method::DELETE, path, query, None).await
     }
 
-    async fn request(
+    pub async fn request(
         &self,
         method: Method,
         path: &str,

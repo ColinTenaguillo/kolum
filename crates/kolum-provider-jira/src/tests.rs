@@ -322,6 +322,20 @@ fn an_issue_maps_every_field() {
     );
 }
 
+/// An issue read whole says whether one watches it; a board's copy, not
+/// asked, says nothing rather than no.
+#[test]
+fn an_issue_says_whether_it_is_watched_when_jira_was_asked() {
+    let mut dto: IssueDto = serde_json::from_str(fixture!("issue.json")).unwrap();
+    for watching in [true, false] {
+        let watches = serde_json::json!({ "watchCount": 1, "isWatching": watching });
+        dto.fields.insert("watches".into(), watches);
+        assert_eq!(map::issue(&dto, &ctx()).unwrap().watched, Some(watching));
+    }
+    assert_eq!(issues()[0].watched, None);
+    assert!(!FIELDS.contains("watches"), "watching stamps nothing: a board's copy would go stale");
+}
+
 /// Every shape a custom field's value comes in reads as the detail shows
 /// it; what has no text to show (a bare id, a flag, nothing) is left out.
 #[test]
@@ -516,6 +530,16 @@ struct FakeJira {
 fn route(method: &str, target: &str) -> Option<(&'static str, &'static str)> {
     let path = target.split('?').next().unwrap_or("");
     match (method, path) {
+        (
+            "POST" | "DELETE",
+            "/rest/api/3/issue/ACME-5/watchers"
+            | "/rest/api/2/issue/ACME-5/watchers"
+            | "/rest/api/3/issue/ACME-5/votes",
+        ) => return Some(("204 No Content", "")),
+        ("DELETE", "/rest/api/3/issue/ACME-5") => return Some(("204 No Content", "")),
+        ("PUT", "/rest/api/3/issue/archive" | "/rest/api/3/issue/unarchive") => {
+            return Some(("200 OK", r#"{"errors":{},"numberOfIssuesUpdated":1}"#));
+        }
         ("POST", "/rest/api/3/issue/ACME-5/transitions") => return Some(("204 No Content", "")),
         ("PUT", "/rest/api/3/issue/ACME-5/assignee") => return Some(("204 No Content", "")),
         ("PUT", "/rest/api/3/issue/ACME-5") => return Some(("204 No Content", "")),
@@ -574,7 +598,16 @@ fn route(method: &str, target: &str) -> Option<(&'static str, &'static str)> {
             "/rest/api/3/issue/ACME-5" if target.contains("expand=changelog") => {
                 fixture!("issue_changelog.json")
             }
+            "/rest/api/3/issue/ACME-5" if target.contains("softArchived") => {
+                fixture!("issue_actions.json")
+            }
             "/rest/api/3/issue/ACME-5" | "/rest/api/2/issue/ACME-5" => fixture!("issue.json"),
+            "/rest/api/3/mypermissions" => {
+                r#"{"permissions":{"DELETE_ISSUES":{"havePermission":true},"ADMINISTER":{"havePermission":false}}}"#
+            }
+            "/rest/api/3/configuration" | "/rest/api/2/configuration" => {
+                r#"{"votingEnabled":true,"watchingEnabled":true}"#
+            }
             "/rest/api/3/issue/ACME-5/remotelink" | "/rest/api/2/issue/ACME-5/remotelink" => {
                 fixture!("remotelink.json")
             }
@@ -602,6 +635,7 @@ fn route(method: &str, target: &str) -> Option<(&'static str, &'static str)> {
             }
             "/rest/api/3/search/jql" => fixture!("search_jql.json"),
             "/rest/api/3/myself" => fixture!("myself.json"),
+            "/rest/api/2/myself" => r#"{"name":"colin","displayName":"Colin Tenaguillo"}"#,
             "/rest/api/3/issueLinkType" => fixture!("issue_link_types.json"),
             "/rest/api/3/user/search" if target.contains("query=nobody") => "[]",
             "/rest/api/3/user/search" => fixture!("user_search.json"),
@@ -609,6 +643,9 @@ fn route(method: &str, target: &str) -> Option<(&'static str, &'static str)> {
         },
     ))
 }
+
+/// Jira's 200 for an archive it refused.
+const SUBTASK_NOT_ARCHIVED: &str = r#"{"errors":{"issueIsSubtask":{"count":1,"issueIdsOrKeys":["ACME-50"],"message":"Issue is subtask."}},"numberOfIssuesUpdated":0}"#;
 
 async fn fake_jira(fail_once: Option<&'static str>) -> FakeJira {
     fake_jira_with(fail_once, None).await
@@ -666,7 +703,9 @@ async fn fake_jira_with(fail_once: Option<&'static str>, broken: Option<&'static
                 let first_hit = fail_once.is_some_and(|p| target.starts_with(p))
                     && !std::mem::replace(&mut *failed.lock().unwrap(), true);
                 let refused = target.contains("bulkfetch") && body.contains("\"BROKEN-");
+                let subtask = target.ends_with("/archive") && body.contains("\"ACME-50\"");
                 let (status, extra, body) = match route(&method, &target) {
+                    _ if subtask => ("200 OK", String::new(), SUBTASK_NOT_ARCHIVED.into()),
                     _ if refused => ("500 Internal Server Error", String::new(), String::new()),
                     _ if broken.is_some_and(|p| target.starts_with(p)) => {
                         ("500 Internal Server Error", String::new(), String::new())
@@ -1631,4 +1670,96 @@ fn comments_whose_parents_loop_are_all_kept() {
         .collect();
     ids.sort();
     assert_eq!(ids, ["1", "2", "3"], "each comment once, none lost");
+}
+
+#[tokio::test]
+async fn actions_are_read_in_one_go_and_the_session_once() {
+    let jira = fake_jira(None).await;
+    let p = provider(&jira);
+    assert!(p.capabilities().supports(Capability::Actions));
+    let key = IssueKey::parse("ACME-5");
+    let subtasks = vec![IssueKey::parse("ACME-50"), IssueKey::parse("ACME-51")];
+    let open = [IssueAction::Watch, IssueAction::Vote, IssueAction::Delete { subtasks }];
+    for _ in 0..2 {
+        assert_eq!(p.actions(&key).await.unwrap(), open);
+    }
+    let asked =
+        |path: &str| jira.seen.lock().unwrap().iter().filter(|r| r.starts_with(path)).count();
+    let permissions = "issueKey=ACME-5&permissions=DELETE_ISSUES%2CADMINISTER [";
+    assert_eq!(asked(&format!("/rest/api/3/mypermissions?{permissions}")), 2);
+    let fields = "watches%2Cvotes%2Csubtasks%2Cissuetype%2Creporter%2Cresolution%2CsoftArchived [";
+    assert_eq!(asked(&format!("/rest/api/3/issue/ACME-5?fields={fields}")), 2);
+    assert_eq!((asked("/rest/api/3/configuration"), asked("/rest/api/3/myself")), (1, 1));
+    assert_eq!(asked(""), 6, "and nothing else");
+    let gone = p.actions(&IssueKey::parse("ACME-404")).await;
+    assert_eq!(gone, Err(DomainError::NotFound("No such thing".into())));
+}
+
+/// The writes `actions` sent, each with its body, the credentials left out.
+async fn acted(flavor: JiraFlavor, actions: &[IssueAction]) -> Vec<String> {
+    let jira = fake_jira(None).await;
+    let p = JiraProvider::new(JiraSettings { flavor, ..settings(&jira) });
+    for action in actions {
+        p.act(&IssueKey::parse("ACME-5"), action).await.unwrap();
+    }
+    let seen = jira.seen.lock().unwrap().clone();
+    let writes = seen.iter().filter(|r| !r.starts_with('/'));
+    writes.map(|r| r.rsplit_once('\n').unwrap().0.trim_end().to_string()).collect()
+}
+
+#[tokio::test]
+async fn each_action_sends_what_jira_expects() {
+    use IssueAction::*;
+    let subtasks = vec![IssueKey::parse("ACME-50")];
+    let all = [
+        Watch,
+        Unwatch,
+        Vote,
+        Unvote,
+        Archive { subtasks: subtasks.clone() },
+        Unarchive,
+        Delete { subtasks: vec![] },
+        Delete { subtasks },
+    ];
+    let issue = "/rest/api/3/issue";
+    assert_eq!(
+        acted(JiraFlavor::Cloud, &all).await,
+        [
+            format!("POST {issue}/ACME-5/watchers\n\"557058:colin\""),
+            format!("DELETE {issue}/ACME-5/watchers?accountId=557058%3Acolin"),
+            format!("POST {issue}/ACME-5/votes"),
+            format!("DELETE {issue}/ACME-5/votes"),
+            format!("PUT {issue}/archive\n{{\"issueIdsOrKeys\":[\"ACME-5\"]}}"),
+            format!("PUT {issue}/unarchive\n{{\"issueIdsOrKeys\":[\"ACME-5\"]}}"),
+            format!("DELETE {issue}/ACME-5"),
+            format!("DELETE {issue}/ACME-5?deleteSubtasks=true"),
+        ]
+    );
+    assert_eq!(
+        acted(JiraFlavor::DataCenter, &[Watch, Unwatch]).await,
+        [
+            "POST /rest/api/2/issue/ACME-5/watchers\n\"colin\"",
+            "DELETE /rest/api/2/issue/ACME-5/watchers?username=colin",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_archive_refused_inside_a_200_is_a_failure() {
+    let jira = fake_jira(None).await;
+    let archive = IssueAction::Archive { subtasks: vec![] };
+    let refused = provider(&jira).act(&IssueKey::parse("ACME-50"), &archive).await;
+    assert_eq!(refused, Err(DomainError::Conflict("Issue is subtask.".into())));
+}
+
+#[tokio::test]
+async fn what_jira_never_does_is_unsupported() {
+    use IssueAction::*;
+    let jira = fake_jira(None).await;
+    let p = provider(&jira);
+    for never in [Close(None), Reopen, Lock, Unlock, Pin, Unpin] {
+        let refused = p.act(&IssueKey::parse("ACME-5"), &never).await;
+        assert_eq!(refused, Err(DomainError::Unsupported(Capability::Actions)), "{never:?}");
+    }
+    assert_eq!(jira.seen.lock().unwrap().len(), 0, "nothing sent");
 }

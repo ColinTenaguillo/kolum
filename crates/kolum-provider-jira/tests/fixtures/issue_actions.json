@@ -1,0 +1,81 @@
+{
+  "expand": "",
+  "id": "10005",
+  "self": "https://acme.atlassian.net/rest/api/3/issue/10005",
+  "key": "ACME-5",
+  "fields": {
+    "watches": {
+      "self": "https://acme.atlassian.net/rest/api/3/issue/ACME-5/watchers",
+      "watchCount": 1,
+      "isWatching": false
+    },
+    "votes": {
+      "self": "https://acme.atlassian.net/rest/api/3/issue/ACME-5/votes",
+      "votes": 0,
+      "hasVoted": false
+    },
+    "subtasks": [
+      {
+        "id": "10050",
+        "key": "ACME-50",
+        "self": "https://acme.atlassian.net/rest/api/3/issue/10050",
+        "fields": {
+          "summary": "Raise the timeout",
+          "status": {
+            "id": "1",
+            "name": "To Do",
+            "statusCategory": {
+              "id": 2,
+              "key": "new",
+              "name": "To Do"
+            }
+          },
+          "issuetype": {
+            "id": "10003",
+            "name": "Sub-task",
+            "subtask": true,
+            "hierarchyLevel": -1
+          }
+        }
+      },
+      {
+        "id": "10051",
+        "key": "ACME-51",
+        "self": "https://acme.atlassian.net/rest/api/3/issue/10051",
+        "fields": {
+          "summary": "Log the redirect",
+          "status": {
+            "id": "1",
+            "name": "To Do",
+            "statusCategory": {
+              "id": 2,
+              "key": "new",
+              "name": "To Do"
+            }
+          },
+          "issuetype": {
+            "id": "10003",
+            "name": "Sub-task",
+            "subtask": true,
+            "hierarchyLevel": -1
+          }
+        }
+      }
+    ],
+    "issuetype": {
+      "id": "10001",
+      "name": "Story",
+      "subtask": false,
+      "hierarchyLevel": 0
+    },
+    "reporter": {
+      "accountId": "557058:ana",
+      "displayName": "Ana Silva",
+      "active": true
+    },
+    "resolution": null,
+    "softArchived": {
+      "isArchived": false
+    }
+  }
+}

@@ -316,7 +316,12 @@ credentials only go with avatar requests to the Jira site itself.
 
 - **Jira Data Center is untested.** It is designed in (`flavor = "datacenter"`:
   REST v2, a Bearer token, user names) but has not met a live server; its wiki
-  markup is read and written as Markdown for now.
+  markup is read and written as Markdown for now, and kolum archives nothing
+  there.
+- **Archiving on Jira takes Premium or Enterprise.** Jira does not say which
+  plan a site has, so an administrator is offered it everywhere and reads Jira's
+  refusal elsewhere. An issue brought back from the archive returns to the board
+  on `r`.
 - **A transition that asks for fields is not attempted.** kolum names the
   fields and `o` opens the issue in the browser, which has the form for them.
 - **What Markdown cannot hold is flattened.** An ADF expand, a media node or a
