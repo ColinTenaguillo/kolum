@@ -2227,6 +2227,331 @@ async fn the_open_issue_says_it_is_watched() {
     assert!(!screen(&mut app, 120, 30).contains(" ⋅ watching"), "at once");
 }
 
+/// As `press`, a second later: the box a deletion opens listens by then.
+fn later(app: &mut App, keys: &str) {
+    for key in parse_keys(keys, Key::char(' ')).unwrap() {
+        app.on_key(key, Instant::now() + Duration::from_secs(1));
+    }
+}
+
+/// The box over these cards, `keys` pressed to ask for it.
+async fn deleting(keys: &str, issues: &[&str]) -> App {
+    let mut app = loaded().await;
+    press(&mut app, keys);
+    app.take_effects();
+    app.on_event(actions_event(issues).await);
+    app
+}
+
+fn delete() -> IssueAction {
+    IssueAction::Delete { subtasks: vec![] }
+}
+
+const ASKED: &str = "This cannot be undone.";
+
+#[tokio::test]
+async fn dd_asks_and_y_deletes() {
+    let mut app = deleting("dd", &["ACME-9"]).await;
+    insta::assert_snapshot!(screen(&mut app, 120, 30));
+    assert!(app.take_effects().is_empty(), "nothing sent yet");
+    later(&mut app, "y");
+    let sent = writes(app.take_effects());
+    let [(op, key, write)] = &sent[..] else { panic!("{sent:?}") };
+    assert_eq!((key.as_str(), write), ("ACME-9", &kolum_app::Write::Act(delete())));
+    let shown = screen(&mut app, 120, 30);
+    assert!(!shown.contains(ASKED) && !shown.contains("ACME-9 "), "{shown}");
+    assert_eq!(selected(&app), "ACME-16");
+    app.on_event(Event::Deleted { op: *op, keys: vec![IssueKey::parse("ACME-9")] });
+    assert!(screen(&mut app, 120, 30).contains("ACME-9 deleted"));
+    assert!(app.deadline().is_some(), "a sync follows, as after any write");
+}
+
+#[tokio::test]
+async fn nothing_but_y_deletes() {
+    for key in ["n", "<CR>", "q", "<Esc>", "<C-c>"] {
+        let mut app = deleting("dd", &["ACME-9"]).await;
+        later(&mut app, key);
+        let shown = screen(&mut app, 120, 30);
+        assert!(!shown.contains(ASKED) && shown.contains("Nothing deleted"), "{key}: {shown}");
+        assert!(app.take_effects().is_empty() && !app.quit, "{key}");
+    }
+    for key in ["x", "j", "<Space>", ":", "?"] {
+        let mut app = deleting("dd", &["ACME-9"]).await;
+        later(&mut app, key);
+        app.on_paste("y", Instant::now() + Duration::from_secs(1));
+        assert!(screen(&mut app, 120, 30).contains(ASKED), "{key}");
+        assert!(app.take_effects().is_empty() && selected(&app) == "ACME-9", "{key}");
+    }
+}
+
+#[tokio::test]
+async fn keys_typed_ahead_never_confirm() {
+    let mut app = deleting("ddyy", &["ACME-9"]).await;
+    let shown = screen(&mut app, 120, 30);
+    assert!(!shown.contains(ASKED), "{shown}");
+    assert!(shown.contains("Delete cancelled: a key came before the answer"), "{shown}");
+    assert!(app.take_effects().is_empty());
+
+    let mut app = loaded().await;
+    press(&mut app, "dd");
+    app.take_effects();
+    app.on_paste("y", Instant::now());
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-9"]).await);
+    assert!(!screen(&mut app, 120, 30).contains(ASKED), "a paste is typing too");
+
+    let mut app = deleting("dd", &["ACME-9"]).await;
+    press(&mut app, "yy");
+    assert!(screen(&mut app, 120, 30).contains(ASKED), "too soon to have been read");
+    assert!(app.take_effects().is_empty());
+    later(&mut app, "n");
+    assert!(!screen(&mut app, 120, 30).contains(ASKED));
+}
+
+#[tokio::test]
+async fn delete_from_the_menu_asks_too() {
+    let mut app = deleting("<Space>m", &["ACME-9"]).await;
+    settle(&mut app);
+    press(&mut app, "Delete");
+    settle(&mut app);
+    press(&mut app, "<CR>");
+    assert!(app.take_effects().is_empty(), "asked first");
+    let shown = screen(&mut app, 120, 30);
+    assert!(shown.contains("Delete ACME-9?") && shown.contains(ASKED), "{shown}");
+    later(&mut app, "y");
+    assert_eq!(acts(&mut app), [("ACME-9".into(), delete())]);
+}
+
+#[tokio::test]
+async fn an_issue_that_cannot_be_deleted_says_so() {
+    let mut app = loaded().await;
+    app.on_paste("ACME-8", Instant::now());
+    press(&mut app, "dd");
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-8"]).await);
+    let shown = screen(&mut app, 120, 30);
+    assert!(shown.contains("Delete is not open on ACME-8") && !shown.contains(ASKED), "{shown}");
+}
+
+#[tokio::test]
+async fn a_deleted_issue_closes_with_its_subtasks_and_is_read_no_more() {
+    let mut app = loaded().await;
+    press(&mut app, "ll<CR>");
+    detail_of(&mut app, "ACME-5").await;
+    let five = IssueKey::parse("ACME-5");
+    assert_eq!(app.open_issue(), Some(&five));
+    let keys = vec![five.clone(), IssueKey::parse("ACME-21")];
+    let gone = || Event::Deleted { op: 9, keys: keys.clone() };
+    app.on_event(gone());
+    assert_eq!(app.open_issue(), None);
+    let shown = screen(&mut app, 160, 40);
+    assert!(shown.contains("ACME-5 and 1 sub-task deleted"), "{shown}");
+    assert!(!shown.contains("ACME-5 ■") && !shown.contains("ACME-21 "), "{shown}");
+    app.take_effects();
+    app.on_paste("ACME-5", Instant::now());
+    assert_eq!(app.open_issue(), None, "nothing left of it in memory");
+    assert_eq!(app.take_effects(), [Effect::Send(Command::LoadIssue(five.clone()))]);
+    // Gone while it was being read: no answer comes, so nothing waits.
+    app.on_event(gone());
+    detail_of(&mut app, "ACME-5").await;
+    assert_eq!(app.open_issue(), None);
+}
+
+/// Closed at `y`, not when the tracker answers: a key pressed meanwhile is
+/// not taken by another screen than the one it was meant for.
+#[tokio::test]
+async fn the_open_issue_closes_as_soon_as_its_deletion_is_confirmed() {
+    let mut app = loaded().await;
+    press(&mut app, "ll<CR>");
+    detail_of(&mut app, "ACME-5").await;
+    press(&mut app, "dd");
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-5"]).await);
+    assert_eq!(app.open_issue(), Some(&IssueKey::parse("ACME-5")), "asked over it");
+    later(&mut app, "y");
+    assert_eq!(app.open_issue(), None);
+    assert_eq!(acts(&mut app), [("ACME-5".into(), delete())]);
+}
+
+/// The save waited on a read, which a deleted issue never answers.
+#[tokio::test]
+async fn a_save_waiting_on_a_deleted_issue_no_longer_holds_e() {
+    let mut app = loaded().await;
+    press(&mut app, "<CR>");
+    detail_of(&mut app, "ACME-9").await;
+    app.take_effects();
+    press(&mut app, "e");
+    let Some(Effect::Edit { purpose, text }) = app.take_effects().pop() else { panic!() };
+    app.on_edited(purpose, Ok(text.replace("An admin switch", "My switch")));
+    app.on_event(Event::Deleted { op: 9, keys: vec![IssueKey::parse("ACME-9")] });
+    press(&mut app, "e");
+    let shown = screen(&mut app, 120, 40);
+    assert!(!shown.contains("still being saved"), "{shown}");
+}
+
+/// The tracker says what is open before it took the first: the second would
+/// do the same again instead of undoing it.
+#[tokio::test]
+async fn the_same_action_again_waits_for_the_first_to_be_taken() {
+    let mut app = loaded().await;
+    let nine = IssueKey::parse("ACME-9");
+    let waits = |app: &mut App| {
+        press(app, "w");
+        assert!(app.take_effects().is_empty());
+        assert!(screen(app, 120, 30).contains("Watch is still being done on ACME-9"));
+    };
+    let mut answers = vec![];
+    for refused in [false, true] {
+        press(&mut app, "w");
+        assert_eq!(app.take_effects(), [Effect::Send(Command::Actions(vec![nine.clone()]))]);
+        waits(&mut app);
+        app.on_event(actions_event(&["ACME-9"]).await);
+        answers.push(op(&mut app));
+        waits(&mut app);
+        press(&mut app, ":vote<CR>");
+        assert_eq!(app.take_effects().len(), 1, "another action does not wait");
+        app.on_event(Event::Actions(vec![(nine.clone(), Ok(vec![]))]));
+        let (op, key) = (*answers.last().unwrap(), nine.clone());
+        app.on_event(match refused {
+            false => Event::Written { op, key, issue: None },
+            true => Event::WriteFailed { op, key, error: DomainError::Conflict("no".into()) },
+        });
+    }
+    press(&mut app, "w");
+    assert_eq!(app.take_effects().len(), 1, "and neither does it once answered");
+}
+
+/// Offline, the sync that follows a refusal fails too.
+#[tokio::test]
+async fn a_sync_that_fails_after_a_refusal_does_not_hide_it() {
+    let mut app = loaded().await;
+    press(&mut app, "w");
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-9"]).await);
+    let offline = || DomainError::Transport("offline".into());
+    let (op, key) = (op(&mut app), IssueKey::parse("ACME-9"));
+    app.on_event(Event::WriteFailed { op, key, error: offline() });
+    for _ in 0..3 {
+        app.on_event(Event::Failed { what: "loading the board".into(), error: offline() });
+    }
+    let shown = screen(&mut app, 200, 40);
+    assert!(shown.contains("ACME-9: ") && shown.contains("; undone"), "{shown}");
+    assert_eq!(shown.matches("loading the board failed").count(), 1, "said once: {shown}");
+}
+
+/// A board may be read from an index that lags behind.
+#[tokio::test]
+async fn a_board_that_still_holds_a_deleted_card_does_not_show_it() {
+    let mut app = deleting("dd", &["ACME-9"]).await;
+    later(&mut app, "y");
+    let op = op(&mut app);
+    app.on_event(Event::Deleted { op, keys: vec![IssueKey::parse("ACME-9")] });
+    let snapshot = load_board(&FakeProvider::new(), None).await.unwrap();
+    for request in [1, 2, 3] {
+        app.on_event(Event::BoardLoaded { snapshot: snapshot.clone(), fresh: true, request });
+        let shown = screen(&mut app, 160, 40);
+        assert!(!shown.contains("■ ACME-9 "), "board {request}: {shown}");
+    }
+}
+
+/// The tracker answers in any order: what it refused stays on the status
+/// line, whatever it takes after.
+#[tokio::test]
+async fn one_refusal_in_a_range_puts_that_card_back_alone() {
+    for refused_first in [false, true] {
+        let mut app = deleting("vjdd", &["ACME-9", "ACME-16"]).await;
+        assert!(screen(&mut app, 120, 30).contains("Delete 2 issues?"));
+        later(&mut app, "y");
+        let ops: Vec<u64> = writes(app.take_effects()).into_iter().map(|w| w.0).collect();
+        let [nine, sixteen] = ["ACME-9", "ACME-16"].map(IssueKey::parse);
+        let error = DomainError::Unauthorized("no right to delete".into());
+        let mut answers = [
+            Event::Deleted { op: ops[0], keys: vec![nine] },
+            Event::WriteFailed { op: ops[1], key: sixteen, error },
+        ];
+        if refused_first {
+            answers.reverse();
+        }
+        answers.into_iter().for_each(|answer| app.on_event(answer));
+        let shown = screen(&mut app, 160, 40);
+        assert!(!shown.contains("ACME-9 ") && shown.contains("ACME-16 "), "{shown}");
+        assert!(shown.contains("ACME-16: unauthorized: no right to delete"), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn every_refusal_of_a_range_is_named_until_the_next_key() {
+    let mut app = loaded().await;
+    press(&mut app, "vjj:archive<CR>");
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-9", "ACME-16", "ACME-18"]).await);
+    let ops: Vec<u64> = writes(app.take_effects()).into_iter().map(|w| w.0).collect();
+    for (op, key) in ops.iter().zip(["ACME-9", "ACME-16"]) {
+        let error = DomainError::Conflict("no".into());
+        app.on_event(Event::WriteFailed { op: *op, key: IssueKey::parse(key), error });
+    }
+    app.on_event(Event::Written { op: ops[2], key: IssueKey::parse("ACME-18"), issue: None });
+    let shown = screen(&mut app, 160, 40);
+    for refused in ["ACME-9: conflict: no", "ACME-16: conflict: no"] {
+        assert!(shown.contains(refused), "{refused}: {shown}");
+    }
+    press(&mut app, "j");
+    assert!(!screen(&mut app, 160, 40).contains("conflict"), "read");
+}
+
+/// By its name an action shows no menu: what goes along is said once done.
+#[tokio::test]
+async fn archiving_says_how_many_subtasks_go_along() {
+    let mut app = loaded().await;
+    press(&mut app, ":archive<CR>");
+    app.take_effects();
+    let subtasks = ["ACME-16", "ACME-18"].map(IssueKey::parse).into();
+    let open = Ok(vec![IssueAction::Archive { subtasks }]);
+    app.on_event(Event::Actions(vec![(IssueKey::parse("ACME-9"), open)]));
+    let shown = screen(&mut app, 160, 40);
+    assert!(shown.contains("ACME-9: Archive (with 2 sub-tasks)"), "{shown}");
+}
+
+#[tokio::test]
+async fn the_box_fits_a_small_terminal() {
+    let mut app = deleting("dd", &["ACME-9"]).await;
+    let shown = screen(&mut app, 40, 10);
+    assert!(shown.contains("Delete ACME-9?") && shown.contains(ASKED), "{shown}");
+    screen(&mut app, 10, 3);
+}
+
+/// What was asked for before the box may open under it: the box still has
+/// every key.
+#[tokio::test]
+async fn a_picker_opened_under_the_box_takes_no_key() {
+    let mut app = loaded().await;
+    press(&mut app, "tdd");
+    app.on_event(actions_event(&["ACME-9"]).await);
+    app.on_event(transitions_event("ACME-9").await);
+    later(&mut app, "x");
+    later(&mut app, "n");
+    settle(&mut app);
+    let shown = screen(&mut app, 120, 30);
+    assert!(shown.contains("Move ACME-9") && shown.contains("5/5"), "nothing typed in: {shown}");
+}
+
+/// The box names the keys as they are bound.
+#[tokio::test]
+async fn the_box_names_the_keys_it_is_given() {
+    let config = toml::from_str("[confirm]\n\"y\" = \"none\"\n\"D\" = \"confirm\"").unwrap();
+    let (keymap, problems) = Keymap::from_config(&config);
+    assert!(problems.is_empty(), "{problems:?}");
+    let mut app = loaded_with(Settings { keymap, ..settings() }).await;
+    press(&mut app, "dd");
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-9"]).await);
+    assert!(screen(&mut app, 120, 30).contains("D delete · n keep"));
+    later(&mut app, "y");
+    assert!(app.take_effects().is_empty());
+    later(&mut app, "D");
+    assert_eq!(acts(&mut app), [("ACME-9".into(), delete())]);
+}
+
 #[tokio::test]
 async fn an_action_the_provider_does_not_take_says_why() {
     for (settings, why) in [

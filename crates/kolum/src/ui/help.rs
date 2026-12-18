@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 /// Contexts in the order a newcomer needs them.
-const ORDER: [Context; 9] = [
+const ORDER: [Context; 10] = [
     Context::Global,
     Context::Board,
     Context::Visual,
@@ -16,6 +16,7 @@ const ORDER: [Context; 9] = [
     Context::Picker,
     Context::PickerInsert,
     Context::Command,
+    Context::Confirm,
     Context::Help,
 ];
 

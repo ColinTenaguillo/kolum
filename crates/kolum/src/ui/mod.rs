@@ -6,6 +6,7 @@
 
 pub mod board;
 mod complete;
+mod confirm;
 mod detail;
 mod glyph;
 mod help;
@@ -23,6 +24,7 @@ use crate::config::{PickerLayout, Swimlanes, UiConfig};
 use crate::keymap::{Action, Context, Key, Keymap, Layers, Outcome, Resolver};
 use crate::theme::{self, Theme};
 use board::{BoardView, DrawCtx};
+use confirm::Confirming;
 use detail::DetailView;
 use input::Input;
 use kolum_app::{
@@ -112,6 +114,9 @@ struct Mentioning {
 struct Asked {
     keys: Vec<IssueKey>,
     kind: Option<ActionKind>,
+    /// A key came since: it was typed at what was on screen then, so it
+    /// must not answer a box.
+    typed: bool,
 }
 
 /// An issue's pictures, and the one on screen.
@@ -221,6 +226,7 @@ impl Prompt {
 /// What has the focus, topmost first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Focus {
+    Confirm,
     Help,
     Picker,
     Prompt,
@@ -398,6 +404,10 @@ pub struct App {
     /// What can be done to issues, asked for and not answered yet: one per
     /// key, as a card may be watched right after another.
     acting: Vec<Asked>,
+    /// The actions sent and not answered yet, by their op.
+    doing: std::collections::HashMap<u64, (IssueKey, ActionKind)>,
+    /// A deletion to say yes or no to, over everything else.
+    confirming: Option<Confirming>,
     /// A comment back from `$EDITOR` whose `@names` are being found.
     mentioning: Option<Mentioning>,
     /// The kinds of link, once read.
@@ -479,6 +489,7 @@ impl App {
             layouts: Default::default(),
             read: Default::default(),
             describe_after: None,
+            doing: Default::default(),
             previewed: Default::default(),
             drafts: Default::default(),
             saving: Default::default(),
@@ -500,6 +511,7 @@ impl App {
             mentions: settings.mentions,
             actions: settings.actions,
             acting: vec![],
+            confirming: None,
             mentioning: None,
             link_types: None,
             quit: false,
@@ -559,7 +571,9 @@ impl App {
     /// The config's problems are not a focus: the first key closes them,
     /// before any binding.
     fn focus(&self) -> Focus {
-        if self.prompt.is_some() {
+        if self.confirming.is_some() {
+            Focus::Confirm
+        } else if self.prompt.is_some() {
             // Over the help page too: `/` there filters it.
             Focus::Prompt
         } else if self.help.is_some() {
@@ -578,6 +592,7 @@ impl App {
     /// The contexts in force, most specific first, and whether keys type.
     fn contexts(&self) -> (Vec<Context>, bool) {
         match self.focus() {
+            Focus::Confirm => (vec![Context::Confirm], false),
             Focus::Help => (vec![Context::Help, Context::Global], false),
             Focus::Picker => self.picker_contexts(),
             Focus::Prompt => (vec![Context::Command], true),
@@ -607,6 +622,10 @@ impl App {
             self.problems.clear();
             return;
         }
+        self.typed_since();
+        if self.confirming.as_ref().is_some_and(|c| !c.listens(now)) {
+            return;
+        }
         self.now = now;
         if self.resolver.is_idle() {
             self.message = None;
@@ -618,14 +637,27 @@ impl App {
         self.apply(outcome);
     }
 
+    /// What was asked for before this key or paste must not open a box it
+    /// could answer.
+    fn typed_since(&mut self) {
+        for asked in &mut self.acting {
+            asked.typed = true;
+        }
+    }
+
     /// Text the terminal pasted: typed into the picker or the bottom line,
     /// a link there as its key; on the board or in an issue, the issue it
     /// names opens, as `<CR>` would.
     /// A paste ends the keys typed so far, as any other event would; with
-    /// the config's problems shown, it only closes them, as a key does.
+    /// the config's problems shown, it only closes them, as a key does. It
+    /// answers no question.
     pub fn on_paste(&mut self, text: &str, now: Instant) {
         if !self.problems.is_empty() {
             return self.problems.clear();
+        }
+        self.typed_since();
+        if self.confirming.is_some() {
+            return;
         }
         self.now = now;
         self.resolver = Resolver::default();
@@ -641,7 +673,7 @@ impl App {
                 Ok(key) => self.open_picked(key),
                 Err(why) => self.say(why, Level::Warn),
             },
-            Focus::Help | Focus::Viewer => {
+            Focus::Confirm | Focus::Help | Focus::Viewer => {
                 self.say("Paste a link or a key on the board or in an issue", Level::Info)
             }
         }
@@ -684,8 +716,9 @@ impl App {
     fn apply(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::Fire { action, count } => self.dispatch(action, count),
-            Outcome::Unhandled(key) => self.type_key(key),
-            Outcome::Pending | Outcome::Dropped => {}
+            // A box open over a text field keeps what it does not take.
+            Outcome::Unhandled(key) if self.confirming.is_none() => self.type_key(key),
+            Outcome::Unhandled(_) | Outcome::Pending | Outcome::Dropped => {}
         }
         self.preview_hovered();
     }
@@ -734,8 +767,7 @@ impl App {
             Event::EditableFields { key, result } => self.open_field_picker(key, result),
             Event::LinkTypes { key, result } => self.open_relation_picker(key, result),
             Event::Actions(read) => self.on_actions(read),
-            // Nothing on the screen deletes yet.
-            Event::Deleted { .. } => {}
+            Event::Deleted { op, keys } => self.deleted(op, &keys),
             Event::Sprints(result) => self.open_sprint_picker(result),
             Event::Written { op, key, issue } => self.written(op, key, issue.as_deref()),
             Event::WriteFailed { op, key, error } => self.write_failed(op, key, error),
@@ -743,9 +775,7 @@ impl App {
             Event::Users { name, result } => self.on_users(name, result),
             Event::Created(issue) => self.on_created(issue.key),
             Event::IssueLoadFailed { key, error } => self.read_failed(key, error),
-            Event::Failed { what, error } => {
-                self.say(format!("{what} failed: {error}"), Level::Error)
-            }
+            Event::Failed { what, error } => self.say_failed(format!("{what} failed: {error}")),
         }
     }
 
@@ -934,6 +964,25 @@ impl App {
         self.message = Some((text.into(), level));
     }
 
+    /// What the provider took. A refusal said since the last key stays:
+    /// the answers to a range come in any order.
+    fn say_done(&mut self, text: String) {
+        if !matches!(self.message, Some((_, Level::Error))) {
+            self.say(text, Level::Info);
+        }
+    }
+
+    /// What failed, after what did since the last key: the sync that follows
+    /// a refusal fails too when offline, and again.
+    fn say_failed(&mut self, text: String) {
+        let text = match self.message.take() {
+            Some((before, Level::Error)) if before.contains(&text) => before,
+            Some((before, Level::Error)) => format!("{before}; {text}"),
+            _ => text,
+        };
+        self.say(text, Level::Error);
+    }
+
     /// `said` goes once what it waited for has come, unless something else
     /// was said since.
     fn said_done(&mut self, said: &str) {
@@ -974,6 +1023,7 @@ impl App {
     fn focused_action(&mut self, action: Action, count: Option<u32>) {
         let n = i64::from(count.unwrap_or(1));
         match self.focus() {
+            Focus::Confirm => self.confirmed(action),
             Focus::Help => self.help_action(action, n),
             Focus::Picker => self.picker_action(action, n),
             Focus::Prompt => self.prompt_action(action),
@@ -1021,6 +1071,10 @@ impl App {
     /// Closes what is on top; on the bare board, quits.
     fn close(&mut self) {
         match self.focus() {
+            Focus::Confirm => {
+                self.confirming = None;
+                self.say("Nothing deleted", Level::Info);
+            }
             Focus::Help => self.help = None,
             Focus::Picker => {
                 self.close_picker();
@@ -1317,8 +1371,25 @@ impl App {
         if !self.actions {
             return self.say("This provider has no such action in kolum", Level::Warn);
         }
+        if let Some(kind) = kind
+            && let Some(key) = self.being_done(&keys, kind)
+        {
+            return self.say(format!("{kind:?} is still being done on {key}"), Level::Warn);
+        }
         self.effects.push(Effect::Send(Command::Actions(keys.clone())));
-        self.acting.push(Asked { keys, kind });
+        self.acting.push(Asked { keys, kind, typed: false });
+    }
+
+    /// The first of `keys` this is already asked for or on its way to: the
+    /// tracker, asked now, would offer it again rather than its undo. A
+    /// deletion asked for again has cancelled the one before.
+    fn being_done(&self, keys: &[IssueKey], kind: ActionKind) -> Option<IssueKey> {
+        if kind == ActionKind::Delete {
+            return None;
+        }
+        let asked = self.acting.iter().filter(|a| a.kind == Some(kind)).flat_map(|a| &a.keys);
+        let sent = self.doing.values().filter(|(_, sent)| *sent == kind).map(|(key, _)| key);
+        asked.chain(sent).find(|key| keys.contains(key)).cloned()
     }
 
     /// What can be done to issues, to the first request for them; an answer
@@ -1352,7 +1423,14 @@ impl App {
                 self.say(format!("{what} is{not} open on {}", names(&asked.keys)), Level::Info)
             }
             ActionOffer::Take(choice) => self.act(choice),
-            ActionOffer::Confirm(_) => self.say("Deleting is not available yet", Level::Warn),
+            ActionOffer::Confirm(_) if asked.typed => {
+                self.say("Delete cancelled: a key came before the answer", Level::Warn)
+            }
+            ActionOffer::Confirm(choice) => {
+                let alone = (choice.on.len() == 1).then(|| self.issue(&choice.on[0].0)).flatten();
+                let title = alone.map(|issue| issue.title.clone());
+                self.confirming = Some(Confirming::new(choice, title, Instant::now()));
+            }
             ActionOffer::Choose(choices) => {
                 let source = sources::ActionChoice { keys: asked.keys.clone(), choices };
                 self.open_picker(Box::new(Picker::new(source, self.waker.clone())));
@@ -1360,11 +1438,54 @@ impl App {
         }
     }
 
+    /// Yes, to the box.
+    fn confirmed(&mut self, action: Action) {
+        if let Some(asked) = self.confirming.take_if(|_| action == Action::Confirm) {
+            let going = &asked.choice.on;
+            self.close_if(|key| going.iter().any(|(k, a)| k == key || a.subtasks().contains(key)));
+            self.act(asked.choice);
+        }
+    }
+
+    /// Closes the open issue, its pictures with it, when it is gone.
+    fn close_if(&mut self, gone: impl Fn(&IssueKey) -> bool) {
+        if self.open_issue().is_some_and(gone) {
+            (self.detail, self.viewer) = (None, None);
+        }
+    }
+
+    /// The provider deleted these issues: nothing of them stays, and no
+    /// board that still lists one shows it.
+    fn deleted(&mut self, op: u64, keys: &[IssueKey]) {
+        self.pending.written(op, false, self.board_request);
+        self.doing.remove(&op);
+        self.sync_soon();
+        for key in keys {
+            self.read.remove(key);
+            self.drafts.remove(key);
+        }
+        if let Some(latest) = &mut self.latest {
+            latest.issues.retain(|i| !keys.contains(&i.key));
+        }
+        // Being read, it will not be answered.
+        self.opening.take_if(|(spot, _)| keys.contains(&spot.key));
+        self.describe_after.take_if(|(key, _)| keys.contains(key));
+        self.close_if(|key| keys.contains(key));
+        self.show();
+        let [first, along @ ..] = keys else { return };
+        let along = match along.len() {
+            0 => String::new(),
+            n => format!(" and {}", text::plural(n, "sub-task")),
+        };
+        self.say_done(format!("{first}{along} deleted"));
+    }
+
     fn act(&mut self, choice: Choice) {
-        self.write(kolum_app::action_writes(&choice));
+        let ops = self.write(kolum_app::action_writes(&choice));
         let keys: Vec<IssueKey> = choice.on.iter().map(|(key, _)| key.clone()).collect();
-        let what = sources::action_name(choice.action());
-        self.say(format!("{}: {what}", names(&keys)), Level::Info);
+        let kind = choice.action().kind();
+        self.doing.extend(ops.into_iter().zip(keys.iter().map(|key| (key.clone(), kind))));
+        self.say(format!("{}: {}", names(&keys), sources::choice_name(&choice)), Level::Info);
     }
 
     /// The actions that take one issue: on a range, its first.
@@ -1687,6 +1808,7 @@ impl App {
         self.pending.written(op, read.is_some(), self.board_request);
         self.sync_soon();
         self.saving.remove(&op);
+        self.doing.remove(&op);
         if let (Some(latest), Some(read)) = (&mut self.latest, read) {
             kolum_app::written(latest, read);
         }
@@ -1698,7 +1820,7 @@ impl App {
             self.effects.push(Effect::Send(Command::LoadIssue(key.clone())));
         }
         self.show();
-        self.say(format!("{key} saved"), Level::Info);
+        self.say_done(format!("{key} saved"));
     }
 
     /// The provider refused a write, or never answered: it is no longer
@@ -1706,6 +1828,7 @@ impl App {
     /// as a draft, for the next `e`.
     fn write_failed(&mut self, op: u64, key: IssueKey, error: kolum_domain::DomainError) {
         self.pending.refused(op);
+        self.doing.remove(&op);
         self.sync_soon();
         self.show();
         let draft = match self.saving.remove(&op) {
@@ -1715,7 +1838,7 @@ impl App {
             }
             None => "",
         };
-        self.say(format!("{key}: {error}; undone{draft}"), Level::Error);
+        self.say_failed(format!("{key}: {error}; undone{draft}"));
     }
 
     /// A draft of the issue, `from` and the text, over one kept already:
@@ -2565,7 +2688,7 @@ impl App {
             Pick::Transition { keys, transition } => self.transition(keys, transition),
             Pick::Act(choice) => {
                 let keys = choice.on.iter().map(|(key, _)| key.clone()).collect();
-                self.offered(kolum_app::chosen(choice), &Asked { keys, kind: None });
+                self.offered(kolum_app::chosen(choice), &Asked { keys, kind: None, typed: false });
             }
             Pick::Assign { keys, user } => self.assign(keys, user),
             Pick::Mention(user) => self.mentioned(Some(&user)),
@@ -2807,6 +2930,17 @@ impl App {
         self.draw_which_key(frame, main, &theme);
         let lead_x = self.draw_status(frame, status, &theme);
         self.draw_proposals(frame, main, lead_x, &theme);
+        if let Some(asked) = &self.confirming {
+            let (yes, no) = (self.answer(Action::Confirm), self.answer(Action::Close));
+            asked.draw(frame, main, &theme, &yes, &no);
+        }
+    }
+
+    /// The first key bound to this answer to the box, if any.
+    fn answer(&self, action: Action) -> String {
+        let rows = self.keymap.help_rows(Context::Confirm);
+        let keys = rows.into_iter().find(|(_, a)| *a == action).map(|(keys, _)| keys);
+        keys.and_then(|k| k.split(' ').next().map(String::from)).unwrap_or_default()
     }
 
     /// gh-dash's tab row: the board and its size, then the swimlanes as

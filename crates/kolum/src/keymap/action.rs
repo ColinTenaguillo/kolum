@@ -71,6 +71,7 @@ actions! {
     Lock "lock" "Lock the conversation, or unlock it",
     Pin "pin" "Pin the issue, or unpin it",
     Archive "archive" "Archive the issue, or bring it back",
+    Delete "delete" "Delete the issue, once confirmed",
     OpenBrowser "open_browser" "Open in the browser",
     CopyKey "copy_key" "Copy the key",
     CopyUrl "copy_url" "Copy the URL",
@@ -131,6 +132,7 @@ impl Action {
             Action::Lock => ActionKind::Lock,
             Action::Pin => ActionKind::Pin,
             Action::Archive => ActionKind::Archive,
+            Action::Delete => ActionKind::Delete,
             _ => return None,
         })
     }
@@ -150,5 +152,24 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), Action::ALL.len());
         assert_eq!(Action::from_name("move_card_rigth"), None);
+    }
+
+    #[test]
+    fn what_is_done_to_the_whole_issue_asks_for_its_own_kind() {
+        let kinds = [
+            ("watch", ActionKind::Watch),
+            ("vote", ActionKind::Vote),
+            ("close_issue", ActionKind::Close),
+            ("lock", ActionKind::Lock),
+            ("pin", ActionKind::Pin),
+            ("archive", ActionKind::Archive),
+            ("delete", ActionKind::Delete),
+        ];
+        for (name, kind) in kinds {
+            let action = Action::from_name(name).unwrap();
+            assert_eq!(action.on_the_whole(), Some(kind));
+            assert!(action.writes(), "{name}");
+        }
+        assert!(Action::IssueActions.writes() && !Action::OpenBrowser.writes());
     }
 }

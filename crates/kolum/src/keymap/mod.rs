@@ -34,10 +34,13 @@ pub enum Context {
     Visual,
     /// An issue's pictures, full screen.
     Viewer,
+    /// The box a deletion opens. Nothing from `global` applies: a key means
+    /// yes, no, or nothing.
+    Confirm,
 }
 
 impl Context {
-    pub const ALL: [Context; 9] = [
+    pub const ALL: [Context; 10] = [
         Context::Global,
         Context::Board,
         Context::Detail,
@@ -47,6 +50,7 @@ impl Context {
         Context::Command,
         Context::Visual,
         Context::Viewer,
+        Context::Confirm,
     ];
 
     /// The section name under `[keys]`, and the heading on the help page.
@@ -61,6 +65,7 @@ impl Context {
             Context::Command => ("command", "Command line"),
             Context::Visual => ("visual", "Visual (a range of cards)"),
             Context::Viewer => ("viewer", "Pictures"),
+            Context::Confirm => ("confirm", "Confirmation"),
         }
     }
 
@@ -137,6 +142,7 @@ const DEFAULTS: &[(Context, &str, Action)] = &[
     (C::Board, "i", A::Comment),
     (C::Board, "w", A::Watch),
     (C::Board, "<leader>m", A::IssueActions),
+    (C::Board, "dd", A::Delete),
     (C::Board, "o", A::OpenBrowser),
     (C::Board, "yy", A::CopyKey),
     (C::Board, "yu", A::CopyUrl),
@@ -175,6 +181,7 @@ const DEFAULTS: &[(Context, &str, Action)] = &[
     (C::Detail, "I", A::EditComment),
     (C::Detail, "w", A::Watch),
     (C::Detail, "<leader>m", A::IssueActions),
+    (C::Detail, "dd", A::Delete),
     (C::Detail, "o", A::OpenBrowser),
     (C::Detail, "yy", A::CopyKey),
     (C::Detail, "yu", A::CopyUrl),
@@ -225,6 +232,12 @@ const DEFAULTS: &[(Context, &str, Action)] = &[
     (C::Command, "<C-p>", A::Up),
     (C::Command, "<C-y>", A::AcceptProposal),
     (C::Command, "<C-e>", A::HideProposals),
+    (C::Confirm, "y", A::Confirm),
+    (C::Confirm, "n", A::Close),
+    (C::Confirm, "<CR>", A::Close),
+    (C::Confirm, "q", A::Close),
+    (C::Confirm, "<Esc>", A::Close),
+    (C::Confirm, "<C-c>", A::Close),
 ];
 
 /// `[keys]` in the config. Every other table under it is a context:
@@ -460,7 +473,7 @@ mod tests {
                 "[keys.board] \"<c-d>\": the same key as \"<C-d>\", which is kept",
                 "[keys.board] \"<Foo>\": `<Foo>` is not a key",
                 "[keys.board] \"x\": unknown action `move_card_rigth`",
-                "[keys.boards]: no such context (one of global, board, detail, help, picker, picker_insert, command, visual, viewer)",
+                "[keys.boards]: no such context (one of global, board, detail, help, picker, picker_insert, command, visual, viewer, confirm)",
                 "[keys.picker_insert] \"j\": would type a character here; give it a modifier",
                 "[keys.picker_insert] \"<C-j>\": expected an action name in quotes",
             ]
