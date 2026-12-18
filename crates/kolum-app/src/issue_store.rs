@@ -93,6 +93,8 @@ enum Landing {
     Seen(Vec<IssueKey>),
     /// Asks which of a board's issues to read again.
     Stale(Wanted, oneshot::Sender<Wanted>),
+    /// The issues gone by this write.
+    Deleted(u64, Vec<IssueKey>),
 }
 
 /// The handle on the task that holds the reads.
@@ -121,7 +123,8 @@ impl IssueStore {
             None => (Writer::default(), None),
         };
         let again = Again { provider, landings: landings.downgrade() };
-        let holder = Holder { held: HashMap::new(), events, writer, again, waiting };
+        let holder =
+            Holder { held: HashMap::new(), gone: HashSet::new(), events, writer, again, waiting };
         tokio::spawn(hold(holder, rx));
         IssueStore(landings)
     }
@@ -149,6 +152,18 @@ impl IssueStore {
     /// A board's issues: those held are kept as long as if just read.
     pub fn seen(&self, keys: Vec<IssueKey>) {
         let _ = self.0.send(Landing::Seen(keys));
+    }
+
+    /// Forgets the issues gone by the write `op`, then answers `Deleted`, so
+    /// that no read of them can be announced after it. The event to send
+    /// when the store is gone.
+    pub fn deleted(&self, op: u64, keys: Vec<IssueKey>) -> Option<Event> {
+        match self.0.send(Landing::Deleted(op, keys)) {
+            Err(mpsc::error::SendError(Landing::Deleted(op, keys))) => {
+                Some(Event::Deleted { op, keys })
+            }
+            _ => None,
+        }
     }
 
     /// The board's issues not held as new as the board has them; `None`
@@ -184,6 +199,8 @@ impl Again {
 
 struct Holder {
     held: HashMap<IssueKey, Held>,
+    /// Deleted this run: a read of one that lands later is dropped.
+    gone: HashSet<IssueKey>,
     events: mpsc::UnboundedSender<Event>,
     writer: Writer,
     again: Again,
@@ -204,14 +221,23 @@ impl Holder {
         {
             return waiting.push(landing);
         }
+        let there = |d: &IssueDetail| !self.gone.contains(&d.issue.key);
         match landing {
-            Landing::Kept(read) => self.kept(read),
+            Landing::Kept(mut read) => {
+                read.retain(there);
+                self.kept(read);
+            }
+            Landing::Opened(detail) if !there(&detail) => {}
             Landing::Opened(detail) => self.opened(*detail),
-            Landing::Bulk(read) => self.bulk(read),
+            Landing::Bulk(mut read) => {
+                read.retain(there);
+                self.bulk(read);
+            }
             Landing::Seen(keys) => self.seen(keys),
             Landing::Stale(wanted, reply) => {
                 let _ = reply.send(stale(&self.held, wanted));
             }
+            Landing::Deleted(op, keys) => self.deleted(op, keys),
         }
     }
 
@@ -244,6 +270,14 @@ impl Holder {
         for landing in self.waiting.take().unwrap_or_default() {
             self.take(landing);
         }
+    }
+
+    /// The copies held stay: a board that still lists one of them does not
+    /// have it read again.
+    fn deleted(&mut self, op: u64, keys: Vec<IssueKey>) {
+        self.gone.extend(keys.iter().cloned());
+        self.writer.send(Job::Forget(keys.clone()));
+        let _ = self.events.send(Event::Deleted { op, keys });
     }
 
     fn opened(&mut self, detail: IssueDetail) {
@@ -485,6 +519,35 @@ mod tests {
         let next_run = crate::writer::start(memory.clone());
         let kept = next_run.kept.await.unwrap();
         assert_eq!(kept.iter().find(|d| d.issue.key == epic), Some(&whole));
+    }
+
+    /// A read asked for before the deletion may land after it: the issue is
+    /// neither shown again nor kept.
+    #[tokio::test]
+    async fn a_read_of_a_deleted_issue_that_lands_later_is_dropped() {
+        let memory = Arc::new(Memory::default());
+        let started = crate::writer::start(memory.clone());
+        let (events, mut answers) = mpsc::unbounded_channel();
+        let fake: Arc<dyn Provider> = Arc::new(FakeProvider::new());
+        let store = IssueStore::spawn(Some((started.writer, started.kept)), events, fake);
+        let (five, nine) = (read("ACME-5", 0).await, read("ACME-9", 0).await);
+        store.bulk(vec![five.clone()]);
+        let Some(Event::ReadIssues(_)) = answers.recv().await else { panic!("read before") };
+
+        assert!(store.deleted(1, vec![five.issue.key.clone()]).is_none(), "the store answers");
+        store.opened(five.clone()).unwrap();
+        store.bulk(vec![five.clone(), nine.clone()]);
+        let Some(Event::Deleted { op: 1, keys }) = answers.recv().await else { panic!() };
+        assert_eq!(keys, std::slice::from_ref(&five.issue.key));
+        let Some(Event::ReadIssues(read)) = answers.recv().await else { panic!() };
+        assert_eq!(read, [Arc::new(nine.clone())]);
+        drop(store);
+        started.done.await.unwrap();
+        assert!(answers.recv().await.is_none());
+        assert_eq!(memory.issues(), [nine]);
+
+        let alone = IssueStore::ended().deleted(2, vec![five.issue.key]);
+        assert!(matches!(alone, Some(Event::Deleted { op: 2, .. })), "the store gone");
     }
 
     /// The merged copy is kept for the next run.

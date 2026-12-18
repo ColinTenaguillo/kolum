@@ -5,7 +5,7 @@ use crate::write::Write;
 use crate::writer::{Job, Reader, Writer};
 use kolum_domain::{
     ActivityEntry, BoardId, BoardSummary, Capabilities, Capability, Comment, DomainError, Issue,
-    IssueInFull, IssueKey, Provider, Query, User,
+    IssueAction, IssueInFull, IssueKey, Provider, Query, User,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -40,6 +40,8 @@ pub enum Command {
     EditableFields(IssueKey),
     /// The kinds of link, to give this issue one.
     LinkTypes(IssueKey),
+    /// What the user may do to each of these issues now.
+    Actions(Vec<IssueKey>),
     /// An avatar's bytes.
     Image(String),
     /// Who a comment's `@name` may be.
@@ -147,6 +149,14 @@ pub enum Event {
         key: IssueKey,
         result: Result<Vec<kolum_domain::LinkType>, DomainError>,
     },
+    /// One answer per issue asked, in the order asked.
+    Actions(Vec<(IssueKey, Result<Vec<IssueAction>, DomainError>)>),
+    /// A deletion the provider took: the issue, then the sub-tasks gone with
+    /// it. No read of them comes after.
+    Deleted {
+        op: u64,
+        keys: Vec<IssueKey>,
+    },
     /// The write went through; `issue` is the provider's view of it after,
     /// when it could be read back.
     Written {
@@ -223,6 +233,7 @@ impl Service {
             writer: writes,
             issues,
             boards,
+            acts: Arc::new(tokio::sync::Semaphore::new(ACTIONS_AT_ONCE)),
             events: events.clone(),
         };
         let me = (provider.clone(), events.clone());
@@ -333,6 +344,8 @@ struct Ports {
     issues: IssueStore,
     /// The latest board's issues, for the prefetch.
     boards: watch::Sender<Wanted>,
+    /// A turn for each action being done, [`ACTIONS_AT_ONCE`] of them.
+    acts: Arc<tokio::sync::Semaphore>,
     events: mpsc::UnboundedSender<Event>,
 }
 
@@ -358,7 +371,11 @@ async fn run(ports: Ports, command: Command) {
             Event::EditableFields { result: provider.editable_fields(&key).await, key }
         }
         Command::LinkTypes(key) => Event::LinkTypes { result: provider.link_types().await, key },
-        Command::Write { op, key, write } => written(provider, op, key, write).await,
+        Command::Actions(keys) => actions(&ports.provider, keys).await,
+        Command::Write { op, key, write } => match ports.write(op, key, write).await {
+            Some(answer) => answer,
+            None => return,
+        },
         Command::Image(url) => Event::Image { result: provider.image(&url).await, url },
         Command::FindUsers(name) => Event::Users { result: provider.find_users(&name).await, name },
         Command::Create(new) => {
@@ -454,6 +471,35 @@ impl Ports {
         Some(Event::IssueLoaded(Arc::from(self.issues.opened(detail).err()?)))
     }
 
+    /// The write sent, then read back: the board then shows the provider's
+    /// truth, not our guess. A deletion leaves nothing to read: the issue
+    /// store answers it, or no one is left to and the event is given back.
+    async fn write(&self, op: u64, key: IssueKey, write: Write) -> Option<Event> {
+        let provider = self.provider.as_ref();
+        let gone = match &write {
+            Write::Act(IssueAction::Delete { subtasks }) => {
+                Some([std::slice::from_ref(&key), subtasks].concat())
+            }
+            _ => None,
+        };
+        // Its minute starts with its turn: waiting for the rest of a range is
+        // no silence of the tracker's, and what is checked is done right after.
+        let _turn = match &write {
+            Write::Act(_) => self.acts.acquire().await.ok(),
+            _ => None,
+        };
+        if let Err(error) = within(WRITE_TIMEOUT, send_write(provider, &key, write)).await {
+            return Some(Event::WriteFailed { op, key, error });
+        }
+        match gone {
+            Some(keys) => self.issues.deleted(op, keys),
+            None => {
+                let issue = provider.issue(&key).await.ok().map(Box::new);
+                Some(Event::Written { op, key, issue })
+            }
+        }
+    }
+
     /// The event sent, a failure logged; a board fresh from the provider
     /// is seen by the issue store and fed to the prefetch.
     fn announce(&self, event: Event) {
@@ -469,13 +515,25 @@ impl Ports {
     }
 }
 
-/// The write sent, then read back: the board then shows the provider's
-/// truth, not our guess.
-async fn written(provider: &dyn Provider, op: u64, key: IssueKey, write: Write) -> Event {
-    match within(WRITE_TIMEOUT, send_write(provider, &key, write)).await {
-        Ok(()) => Event::Written { op, issue: provider.issue(&key).await.ok().map(Box::new), key },
-        Err(error) => Event::WriteFailed { op, key, error },
+/// How many issues are asked at once what is open on them, or acted on: a
+/// range may hold a whole column, and a tracker limits the requests it takes
+/// together.
+const ACTIONS_AT_ONCE: usize = 8;
+
+async fn actions(provider: &Arc<dyn Provider>, keys: Vec<IssueKey>) -> Event {
+    let mut read = vec![];
+    for some in keys.chunks(ACTIONS_AT_ONCE) {
+        let ask = |key: &IssueKey| {
+            let (provider, key) = (provider.clone(), key.clone());
+            tokio::spawn(async move { provider.actions(&key).await })
+        };
+        let asked: Vec<_> = some.iter().map(ask).collect();
+        for (key, answer) in some.iter().zip(asked) {
+            let lost = |e: tokio::task::JoinError| Err(DomainError::Transport(e.to_string()));
+            read.push((key.clone(), answer.await.unwrap_or_else(lost)));
+        }
     }
+    Event::Actions(read)
 }
 
 async fn send_write(
@@ -493,8 +551,22 @@ async fn send_write(
         Write::Rank(rank) => provider.rank(key, &rank).await,
         Write::Link(link) => provider.link(key, &link).await,
         Write::Unlink(id) => provider.unlink(key, &id).await,
-        Write::Act(action) => provider.act(key, &action).await,
+        Write::Act(action) => act(provider, key, &action).await,
     }
+}
+
+/// What cannot be undone is done as it was confirmed, or not at all: the
+/// issue may have been given sub-tasks since, which no one was shown.
+async fn act(
+    provider: &dyn Provider,
+    key: &IssueKey,
+    action: &IssueAction,
+) -> kolum_domain::Result<()> {
+    if action.is_irreversible() && !provider.actions(key).await?.contains(action) {
+        let why = "it changed since you confirmed, nothing was deleted";
+        return Err(DomainError::Conflict(why.into()));
+    }
+    provider.act(key, action).await
 }
 
 /// By the transition picked; with `to`, by whichever of the issue's own
@@ -548,6 +620,7 @@ mod tests {
     use super::*;
     use crate::store::tests::Memory;
     use crate::store::{IssueArchive, Store};
+    use kolum_domain::{IssueActions, IssueReader};
     use kolum_provider_fake::FakeProvider;
     use std::sync::atomic::Ordering;
     use time::OffsetDateTime;
@@ -1160,6 +1233,7 @@ mod tests {
             writer: Writer::default(),
             issues: IssueStore::ended(),
             boards: watch::channel(Wanted::new()).0,
+            acts: Arc::new(tokio::sync::Semaphore::new(ACTIONS_AT_ONCE)),
             events,
         };
         run(ports, Command::LoadIssue(IssueKey::parse("ACME-5"))).await;
@@ -1340,6 +1414,114 @@ mod tests {
         }
         let waited = asked.elapsed();
         assert!(waited < ms(500), "{waited:?} for the reply: the disk held it up");
+    }
+
+    /// The next event but those that come by themselves.
+    async fn answered(events: &mut mpsc::UnboundedReceiver<Event>) -> Option<Event> {
+        loop {
+            match next(events).await {
+                Some(Event::Me(_)) => {}
+                other => return other,
+            }
+        }
+    }
+
+    fn keys(keys: &[&str]) -> Vec<IssueKey> {
+        keys.iter().map(|k| IssueKey::parse(*k)).collect()
+    }
+
+    #[tokio::test]
+    async fn the_actions_of_several_issues_come_back_in_one_answer() {
+        let fake = Arc::new(FakeProvider::new());
+        let (service, mut events) = Service::spawn(fake.clone(), None);
+        let asked = keys(&["ACME-5", "ACME-999", "ACME-9"]);
+        service.send(Command::Actions(asked.clone()));
+        let Some(Event::Actions(read)) = answered(&mut events).await else { panic!() };
+        assert_eq!(read.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(), asked);
+        assert_eq!(read[0].1, fake.actions(&asked[0]).await);
+        assert!(matches!(read[1].1, Err(DomainError::NotFound(_))), "its own failure");
+        assert_eq!(read[2].1, fake.actions(&asked[2]).await);
+    }
+
+    #[tokio::test]
+    async fn at_most_eight_issues_are_asked_at_once() {
+        let fake = Arc::new(FakeProvider::new());
+        let (service, mut events) = Service::spawn(fake.clone(), None);
+        let asked: Vec<_> = (1..=30).map(|n| IssueKey::new("ACME", "-", n)).collect();
+        service.send(Command::Actions(asked));
+        let Some(Event::Actions(read)) = answered(&mut events).await else { panic!() };
+        assert_eq!(read.len(), 30);
+        assert_eq!(fake.most_actions_read_at_once(), 8);
+    }
+
+    /// Each write has a minute from its start: a whole column started at
+    /// once would spend it waiting for one another.
+    #[tokio::test]
+    async fn a_range_is_deleted_eight_issues_at_a_time() {
+        let fake = Arc::new(FakeProvider::new());
+        let (service, mut events) = Service::spawn(fake.clone(), None);
+        for n in 1..=30 {
+            let write = Write::Act(IssueAction::Delete { subtasks: vec![] });
+            service.send(Command::Write { op: n, key: IssueKey::new("ACME", "-", n), write });
+        }
+        for _ in 0..30 {
+            let answer = answered(&mut events).await;
+            assert!(matches!(answer, Some(Event::Deleted { .. } | Event::WriteFailed { .. })));
+        }
+        assert_eq!(fake.most_actions_read_at_once(), 8, "each is read again before it goes");
+    }
+
+    #[tokio::test]
+    async fn an_action_is_a_write_read_back() {
+        let (service, mut events) = Service::spawn(Arc::new(FakeProvider::new()), None);
+        let write = Write::Act(IssueAction::Watch);
+        service.send(Command::Write { op: 1, key: IssueKey::parse("ACME-5"), write });
+        let Some(Event::Written { op: 1, issue: Some(read), .. }) = answered(&mut events).await
+        else {
+            panic!()
+        };
+        assert_eq!(read.watched, Some(true));
+    }
+
+    /// One answer for the issue and its sub-tasks, and nothing of them kept
+    /// for the next run.
+    #[tokio::test]
+    async fn a_deletion_answers_with_everything_gone() {
+        let fake = Arc::new(FakeProvider::new());
+        let memory = Arc::new(Memory::default());
+        let gone = keys(&["ACME-5", "ACME-21"]);
+        fake.add_subtask(&gone[0], &gone[1]);
+        for key in &gone {
+            memory.save_issue(&load_issue(fake.as_ref(), key).await.unwrap()).unwrap();
+        }
+        let (service, mut events) = Service::spawn(fake, Some(memory.clone()));
+        let write = Write::Act(IssueAction::Delete { subtasks: keys(&["ACME-21"]) });
+        service.send(Command::Write { op: 1, key: gone[0].clone(), write });
+        let Some(Event::Deleted { op: 1, keys }) = answered(&mut events).await else { panic!() };
+        assert_eq!(keys, gone);
+        service.close(std::time::Duration::from_secs(5)).await;
+        assert!(memory.issues().is_empty());
+        assert!(next(&mut events).await.is_none(), "nothing read back");
+    }
+
+    /// The user confirmed a deletion that named no sub-task: one added since
+    /// must not go unseen.
+    #[tokio::test]
+    async fn a_subtask_added_since_is_not_deleted_unseen() {
+        let fake = Arc::new(FakeProvider::new());
+        let (service, mut events) = Service::spawn(fake.clone(), None);
+        let both = keys(&["ACME-5", "ACME-21"]);
+        fake.add_subtask(&both[0], &both[1]);
+        let write = Write::Act(IssueAction::Delete { subtasks: vec![] });
+        service.send(Command::Write { op: 1, key: both[0].clone(), write });
+        let Some(Event::WriteFailed { op: 1, error, .. }) = answered(&mut events).await else {
+            panic!()
+        };
+        let why = "it changed since you confirmed, nothing was deleted";
+        assert_eq!(error, DomainError::Conflict(why.into()));
+        for key in &both {
+            assert!(fake.issue(key).await.is_ok(), "{key} is still there");
+        }
     }
 
     /// The link types come back for the issue that asked; a link and its

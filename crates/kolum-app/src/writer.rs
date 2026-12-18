@@ -21,7 +21,6 @@ pub(crate) enum Job {
     Board(Option<BoardId>, BoardSnapshot, OffsetDateTime),
     Layout(String, FieldLayout),
     /// Issues deleted: nothing of them is kept, now or later in the run.
-    #[cfg_attr(not(test), expect(dead_code, reason = "sent once a deletion is"))]
     Forget(Vec<IssueKey>),
 }
 
