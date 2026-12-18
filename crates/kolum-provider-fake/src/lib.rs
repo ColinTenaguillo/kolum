@@ -4,6 +4,7 @@
 //! author knows which Jira they have. Writes change the memory only, so a
 //! demo can be clicked through and starts fresh next time.
 
+mod actions;
 mod data;
 
 use async_trait::async_trait;
@@ -28,6 +29,7 @@ pub struct FakeProvider {
     /// How many more comment reads answer before every one is refused; no
     /// end when `None`.
     comments: Mutex<Option<usize>>,
+    reading: Mutex<actions::Reading>,
 }
 
 /// What tests make of the bulk reads, and see of them.
@@ -52,6 +54,9 @@ struct State {
     issues: Vec<Issue>,
     comments: HashMap<IssueKey, Vec<Comment>>,
     activity: HashMap<IssueKey, Vec<ActivityEntry>>,
+    marks: HashMap<IssueKey, actions::Marks>,
+    /// The last number given to an issue: one deleted is not given again.
+    last: u32,
 }
 
 fn user(i: usize) -> User {
@@ -215,7 +220,7 @@ fn issue(row: &data::Row) -> Issue {
         ],
         url: Some(format!("{SITE}/browse/{}", key(row.n))),
         attachments: attachments(row.n),
-        watched: None,
+        watched: Some(false),
     }
 }
 
@@ -271,10 +276,17 @@ impl FakeProvider {
             .map(|(i, row)| (i.key.clone(), history(i, user(row.reporter))))
             .collect();
         Self {
-            state: Mutex::new(State { issues, comments, activity }),
+            state: Mutex::new(State {
+                last: issues.len() as u32,
+                issues,
+                comments,
+                activity,
+                marks: HashMap::new(),
+            }),
             delay: Mutex::default(),
             bulk: Mutex::default(),
             comments: Mutex::default(),
+            reading: Mutex::default(),
         }
     }
 
@@ -401,11 +413,9 @@ impl BoardSource for FakeProvider {
         // Epics live above the board, as on Jira: they are parents, not cards.
         let issues = self
             .state()
-            .issues
-            .iter()
+            .listed()
             .filter(|i| i.kind.kind != IssueKind::Epic)
             .filter(|i| since.is_none_or(|s| i.updated >= s))
-            .cloned()
             .collect();
         Ok(page(issues, token))
     }
@@ -537,11 +547,9 @@ impl IssueSearch for FakeProvider {
         let me = UserId::new(data::USERS[0].0);
         let hits = self
             .state()
-            .issues
-            .iter()
+            .listed()
             .filter(|i| filter.matches_fields(i, &me))
             .filter(|i| filter.text.as_ref().is_none_or(|t| text_matches(i, t)))
-            .cloned()
             .collect();
         Ok(page(hits, token))
     }
@@ -674,7 +682,8 @@ impl IssueWriter for FakeProvider {
 
     async fn create(&self, new: NewIssue) -> Result<Issue> {
         let mut state = self.state();
-        let n = state.issues.len() as u32 + 1;
+        state.last += 1;
+        let n = state.last;
         let now = OffsetDateTime::now_utc();
         let mut issue = issue(&data::ROWS[0]);
         issue.id = IssueId::new(format!("200{n}"));
@@ -766,9 +775,6 @@ impl IssueWriter for FakeProvider {
 }
 
 #[async_trait]
-impl IssueActions for FakeProvider {}
-
-#[async_trait]
 impl UserDirectory for FakeProvider {
     async fn me(&self) -> Result<User> {
         Ok(user(0))
@@ -819,6 +825,7 @@ impl Provider for FakeProvider {
             BulkRead,
             Links,
             ExternalLinks,
+            Actions,
         ])
     }
 }
