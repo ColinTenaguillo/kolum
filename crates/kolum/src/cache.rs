@@ -181,6 +181,29 @@ impl Store for Cache {
             LayoutEntry { version: LAYOUT_VERSION, key: key.into(), layout: layout.clone() };
         self.write(&format!("{LAYOUT_FILE}{key}"), &serde_json::to_vec(&entry)?)
     }
+
+    /// Only the files that held a card are written again, each with its own
+    /// date; what does not read as a board is left alone. The issues and
+    /// layouts, thousands at times, are not read to find that out.
+    fn forget(&self, keys: &[IssueKey]) -> std::io::Result<()> {
+        let mut done = Ok(());
+        for file in self.files("") {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(ISSUE_FILE) || name.starts_with(LAYOUT_FILE) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(file.path()) else { continue };
+            let Ok(mut entry) = serde_json::from_str::<Entry>(&text) else { continue };
+            let held = entry.issues.len();
+            entry.issues.retain(|i| !keys.contains(&i.key));
+            if entry.issues.len() < held {
+                let key = name.trim_end_matches(".json");
+                done = done.and(self.write(key, &serde_json::to_vec(&entry)?));
+            }
+        }
+        done
+    }
 }
 
 impl IssueArchive for Cache {
@@ -219,6 +242,18 @@ impl IssueArchive for Cache {
             }
         }
     }
+
+    /// One that cannot go does not keep the others.
+    fn forget(&self, keys: &[IssueKey]) -> std::io::Result<()> {
+        let mut done = Ok(());
+        for key in keys {
+            match std::fs::remove_file(self.path(&format!("{ISSUE_FILE}{key}"))) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => done = done.and(Err(e)),
+                _ => {}
+            }
+        }
+        done
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +264,17 @@ mod tests {
 
     fn one() -> BoardId {
         BoardId::new("1")
+    }
+
+    fn detail(issue: &Issue) -> IssueDetail {
+        IssueDetail {
+            issue: issue.clone(),
+            comments: vec![],
+            activity: vec![],
+            layout: None,
+            children: vec![],
+            external_links: None,
+        }
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -292,14 +338,7 @@ mod tests {
         let cache = Cache::new(&dir);
         let snapshot = load_board(&FakeProvider::new(), None).await.unwrap();
         cache.save_board(Some(&one()), &snapshot, OffsetDateTime::now_utc()).unwrap();
-        let detail = IssueDetail {
-            issue: snapshot.issues[0].clone(),
-            comments: vec![],
-            activity: vec![],
-            layout: None,
-            children: vec![],
-            external_links: None,
-        };
+        let detail = detail(&snapshot.issues[0]);
         cache.save_issue(&detail).unwrap();
         assert!(cache.board(Some(&one())).is_some() && cache.issues().len() == 1, "kept");
         for file in std::fs::read_dir(&dir).unwrap().flatten() {
@@ -308,6 +347,61 @@ mod tests {
             std::fs::write(file.path(), old).unwrap();
         }
         assert!(cache.board(Some(&one())).is_none() && cache.issues().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_issue_leaves_its_file_and_every_board_kept() {
+        let dir = temp_dir("cache-forget");
+        let cache = Cache::new(&dir);
+        let snapshot = load_board(&FakeProvider::new(), None).await.unwrap();
+        let at = time::macros::datetime!(2026-11-03 10:00 UTC);
+        let (first, second) = (None, Some(one()));
+        for id in [&first, &second] {
+            cache.save_board(id.as_ref(), &snapshot, at).unwrap();
+        }
+        cache.save_layout("ACME/Bug", &FieldLayout::default()).unwrap();
+        let read =
+            |key: &str| detail(snapshot.issues.iter().find(|i| i.key.as_str() == key).unwrap());
+        let (gone, stays) = (read("ACME-5"), read("ACME-6"));
+        for detail in [&gone, &stays] {
+            cache.save_issue(detail).unwrap();
+        }
+        std::fs::write(dir.join("broken.json"), "{ not json").unwrap();
+
+        let keys = [gone.issue.key.clone()];
+        Store::forget(&cache, &keys).unwrap();
+        IssueArchive::forget(&cache, &keys).unwrap();
+        for file in std::fs::read_dir(&dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(file.path()).unwrap();
+            assert!(!text.contains(r#""key":"ACME-5""#), "{file:?}");
+            assert!(!text.contains(&gone.issue.title), "{file:?}");
+        }
+        let mut left = snapshot.clone();
+        left.issues.retain(|i| i.key != gone.issue.key);
+        for id in [&first, &second] {
+            assert_eq!(cache.board(id.as_ref()), Some((left.clone(), at)));
+        }
+        assert_eq!(cache.issues(), [stays]);
+        assert_eq!(cache.layouts().len(), 1);
+        assert!(dir.join("broken.json").exists(), "what does not read is left alone");
+
+        let never = [IssueKey::parse("ACME-999")];
+        assert!(Store::forget(&cache, &never).is_ok());
+        assert!(IssueArchive::forget(&cache, &never).is_ok(), "never kept");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// One file that cannot go does not keep the others.
+    #[test]
+    fn a_file_that_cannot_be_removed_is_said_once_the_others_are() {
+        let dir = temp_dir("cache-forget-stuck");
+        let cache = Cache::new(&dir);
+        let [stuck, gone] = ["ACME-5", "ACME-6"].map(IssueKey::parse);
+        std::fs::create_dir_all(dir.join("issue-ACME-5.json")).unwrap();
+        std::fs::write(dir.join("issue-ACME-6.json"), "{}").unwrap();
+        assert!(IssueArchive::forget(&cache, &[stuck, gone]).is_err());
+        assert!(!dir.join("issue-ACME-6.json").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -320,16 +414,7 @@ mod tests {
         let mut issue = load_board(&FakeProvider::new(), None).await.unwrap().issues.remove(0);
         issue.watched = None;
         let key = issue.key.clone();
-        cache
-            .save_issue(&IssueDetail {
-                issue,
-                comments: vec![],
-                activity: vec![],
-                layout: None,
-                children: vec![],
-                external_links: None,
-            })
-            .unwrap();
+        cache.save_issue(&detail(&issue)).unwrap();
         let file = dir.join(file_name(&format!("{ISSUE_FILE}{key}")));
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains(r#","watched":null"#), "{text}");
@@ -394,14 +479,6 @@ mod tests {
         let cache = Cache::new(&dir);
         assert!(cache.issues().is_empty(), "nothing yet");
         let snapshot = load_board(&FakeProvider::new(), None).await.unwrap();
-        let detail = |issue: &Issue| IssueDetail {
-            issue: issue.clone(),
-            comments: vec![],
-            activity: vec![],
-            layout: None,
-            children: vec![],
-            external_links: None,
-        };
         let (recent, old) = (detail(&snapshot.issues[0]), detail(&snapshot.issues[1]));
         let seen = detail(&snapshot.issues[2]);
         cache.save_issue(&recent).unwrap();

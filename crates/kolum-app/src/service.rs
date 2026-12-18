@@ -1082,6 +1082,9 @@ mod tests {
         ) -> std::io::Result<()> {
             self.kept.save_layout(key, layout)
         }
+        fn forget(&self, keys: &[IssueKey]) -> std::io::Result<()> {
+            Store::forget(&self.kept, keys)
+        }
     }
 
     impl IssueArchive for Slow {
@@ -1091,6 +1094,9 @@ mod tests {
         }
         fn touch(&self, keys: &[IssueKey]) {
             self.kept.touch(keys)
+        }
+        fn forget(&self, keys: &[IssueKey]) -> std::io::Result<()> {
+            IssueArchive::forget(&self.kept, keys)
         }
         fn save_issue(&self, detail: &IssueDetail) -> std::io::Result<()> {
             let now = self.writing.fetch_add(1, Ordering::SeqCst) + 1;

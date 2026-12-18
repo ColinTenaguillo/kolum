@@ -22,6 +22,8 @@ pub trait Store: Send + Sync {
     /// Every layout kept, by `layout_key`.
     fn layouts(&self) -> BTreeMap<String, FieldLayout>;
     fn save_layout(&self, key: &str, layout: &FieldLayout) -> std::io::Result<()>;
+    /// These issues' cards leave every board kept.
+    fn forget(&self, keys: &[IssueKey]) -> std::io::Result<()>;
 }
 
 /// The issues as last read in full, by an opening or a prefetch. Only the
@@ -33,6 +35,8 @@ pub trait IssueArchive: Send + Sync {
     /// These issues were seen on a board just now: they are kept as long as
     /// one just read. What is not kept is no matter.
     fn touch(&self, keys: &[IssueKey]);
+    /// What is kept of these issues goes; of one never kept, nothing.
+    fn forget(&self, keys: &[IssueKey]) -> std::io::Result<()>;
 }
 
 /// Both, as one adapter gives them.
@@ -78,6 +82,12 @@ pub(crate) mod tests {
             self.layouts.lock().unwrap().insert(key.into(), layout.clone());
             Ok(())
         }
+        fn forget(&self, keys: &[IssueKey]) -> std::io::Result<()> {
+            for (board, _) in self.boards.lock().unwrap().values_mut() {
+                board.issues.retain(|i| !keys.contains(&i.key));
+            }
+            Ok(())
+        }
     }
 
     impl IssueArchive for Memory {
@@ -91,6 +101,10 @@ pub(crate) mod tests {
         }
         fn touch(&self, keys: &[IssueKey]) {
             self.touched.lock().unwrap().extend_from_slice(keys);
+        }
+        fn forget(&self, keys: &[IssueKey]) -> std::io::Result<()> {
+            self.issues.lock().unwrap().retain(|key, _| !keys.contains(key));
+            Ok(())
         }
     }
 
