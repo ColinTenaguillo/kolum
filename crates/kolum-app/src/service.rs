@@ -493,6 +493,7 @@ async fn send_write(
         Write::Rank(rank) => provider.rank(key, &rank).await,
         Write::Link(link) => provider.link(key, &link).await,
         Write::Unlink(id) => provider.unlink(key, &id).await,
+        Write::Act(action) => provider.act(key, &action).await,
     }
 }
 
