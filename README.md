@@ -225,6 +225,8 @@ issues for one action, `Ctrl-Space` switches between local and remote,
 | `c` · `C` | Create an issue in `$EDITOR` · clone the card |
 | `v` | Visual mode: a range of cards for one action (`t` `H` `L` `w` `Space m` `dd` `Space a` `yy` `C`) |
 
+GitHub has no vote: voting for an issue there adds a 👍 to it.
+
 ### The rest
 
 | Keys | Does |
@@ -331,6 +333,14 @@ credentials only go with avatar requests to the Jira site itself.
   than" is read from it when it answers, and left out when it does not.
 - **GitHub Projects** has no issue history yet, and labels and priority cannot
   be edited from kolum. Creating and cloning add draft issues.
+- **GitHub does not say who may pin an issue**, nor that a repository already
+  has its three: kolum offers it from the write role up, and GitHub's refusal
+  shows. Closing an issue leaves its card where it is, since the column is the
+  project's Status field. One archived in an earlier run of kolum is brought
+  back from the project's page.
+- **Two repositories of one name in a GitHub project**, a fork and its upstream,
+  can each have a `tool#12`: kolum does not tell them apart by their key, and
+  refuses to watch, close, archive or delete either.
 - **macOS and Linux only.** No Windows build.
 
 ## Contributing
