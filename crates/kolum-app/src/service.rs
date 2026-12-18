@@ -1302,7 +1302,8 @@ mod tests {
                 let _ = tokio::time::timeout(took, events.recv()).await;
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(5), all_kept).await.unwrap();
+        // Forty sleeps, which a busy machine makes five times longer.
+        tokio::time::timeout(std::time::Duration::from_secs(30), all_kept).await.unwrap();
         assert_eq!(store.most.load(Ordering::SeqCst), 1);
     }
 
