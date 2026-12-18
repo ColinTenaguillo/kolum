@@ -355,6 +355,7 @@ fn issue_of(
         url: content["url"].as_str().map(String::from),
         // GitHub keeps files as links in the Markdown body, not as a list.
         attachments: vec![],
+        watched: None,
     };
     Some(Known { item: item.map(String::from), content: content_id, kind, issue })
 }
@@ -852,6 +853,9 @@ impl IssueWriter for GithubProvider {
         self.create(new).await
     }
 }
+
+#[async_trait]
+impl IssueActions for GithubProvider {}
 
 #[async_trait]
 impl UserDirectory for GithubProvider {

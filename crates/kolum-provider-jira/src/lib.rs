@@ -840,6 +840,9 @@ impl IssueWriter for JiraProvider {
 }
 
 #[async_trait]
+impl IssueActions for JiraProvider {}
+
+#[async_trait]
 impl UserDirectory for JiraProvider {
     async fn me(&self) -> Result<User> {
         let dto: UserDto = self.client.get(&format!("{}/myself", self.api()), &[]).await?;

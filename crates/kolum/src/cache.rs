@@ -311,6 +311,37 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Issues kept by a version that did not know who watches them: the
+    /// field has a default, and nothing kept is thrown away for it.
+    #[tokio::test]
+    async fn an_issue_kept_before_watching_was_known_still_reads() {
+        let dir = temp_dir("cache-unwatched");
+        let cache = Cache::new(&dir);
+        let mut issue = load_board(&FakeProvider::new(), None).await.unwrap().issues.remove(0);
+        issue.watched = None;
+        let key = issue.key.clone();
+        cache
+            .save_issue(&IssueDetail {
+                issue,
+                comments: vec![],
+                activity: vec![],
+                layout: None,
+                children: vec![],
+                external_links: None,
+            })
+            .unwrap();
+        let file = dir.join(file_name(&format!("{ISSUE_FILE}{key}")));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(r#","watched":null"#), "{text}");
+        std::fs::write(&file, text.replace(r#","watched":null"#, "")).unwrap();
+        let kept = cache.issues();
+        assert_eq!(
+            kept.iter().map(|d| (&d.issue.key, d.issue.watched)).collect::<Vec<_>>(),
+            [(&key, None)]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn layouts_are_kept_one_file_each() {
         use kolum_domain::{FieldId, FieldLayout};
