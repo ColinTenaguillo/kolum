@@ -41,7 +41,8 @@ fn answer(query: &str, variables: &Value) -> &'static str {
         _ if has("comments(first") => fixture!("comments.json"),
         _ if has("type: ISSUE") => fixture!("search.json"),
         _ if has("type: USER") => fixture!("users.json"),
-        _ if has("viewer") => fixture!("viewer.json"),
+        _ if has("viewer {") => fixture!("viewer.json"),
+        _ if has("viewerCanSubscribe") => fixture!("actions.json"),
         _ => fixture!("item.json"),
     }
 }
@@ -176,6 +177,24 @@ async fn items_become_issues_with_their_project_fields() {
     assert_eq!(pr.kind.name, "Pull request");
     assert_eq!((draft.key.as_str(), draft.key.project()), ("draft-ccc333", None), "no repository");
     assert_eq!((draft.status.name.as_str(), draft.kind.name.as_str()), ("No Status", "Draft"));
+    let watched = [issue.watched, pr.watched, draft.watched];
+    assert_eq!(watched, [Some(true), Some(false), None], "a draft has no subscription");
+}
+
+/// Ignoring an issue is not watching it; a search hit, not asked, does not
+/// say.
+#[test]
+fn an_issue_is_watched_when_subscribed_to() {
+    let mut page: Value = serde_json::from_str(fixture!("item.json")).unwrap();
+    let mut watched = |state: Value| {
+        page["data"]["node"]["content"]["viewerSubscription"] = state;
+        item_of(&page["data"]["node"], "Status", &HashMap::new()).unwrap().issue.watched
+    };
+    assert_eq!(watched(json!("SUBSCRIBED")), Some(true));
+    assert_eq!(watched(json!("UNSUBSCRIBED")), Some(false));
+    assert_eq!(watched(json!("IGNORED")), Some(false));
+    assert_eq!(watched(Value::Null), None);
+    assert!(queries::item().matches("viewerSubscription").count() == 2, "issue and pull request");
 }
 
 /// Each option of the project's Priority field, read once with the
@@ -736,4 +755,183 @@ async fn the_provider_reads_links_to_its_own_site() {
     let p = GithubProvider::new(GithubSettings { api_url, ..settings(&gh) });
     let link = "https://github.com/acme/web/pull/9";
     assert_eq!(p.issue_at(link), Some(IssueKey::parse("web#9")));
+}
+
+#[tokio::test]
+async fn actions_are_read_in_one_request_by_content_and_item() {
+    let gh = fake_github(200, None).await;
+    let (p, _) = loaded(&gh).await;
+    assert!(p.capabilities().supports(Capability::Actions));
+    let open = p.actions(&IssueKey::parse("kolum#42")).await.unwrap();
+    assert_eq!((open.len(), &open[0]), (8, &IssueAction::Watch));
+    p.search(&Query::Filter(Filter::default()), None).await.unwrap();
+    p.actions(&IssueKey::parse("kolum#50")).await.unwrap();
+    let seen = gh.seen.lock().unwrap().clone();
+    let asked = seen.iter().filter(|r| r["query"].as_str().unwrap().contains("viewerCanClose"));
+    let ids: Vec<&Value> = asked.map(|r| &r["variables"]["ids"]).collect();
+    assert_eq!(ids, [&json!(["I_42", "PVTI_aaa111"]), &json!(["I_50"])], "a hit off the board");
+}
+
+/// One deleted elsewhere is not found, rather than open to nothing.
+#[tokio::test]
+async fn an_issue_github_no_longer_has_has_no_actions() {
+    let gh = fake_github(200, None).await;
+    let key = IssueKey::parse("kolum#42");
+    let gone = r#"{"data":{"nodes":[null,null]},"errors":[{"type":"NOT_FOUND","message":"x"}]}"#;
+    let gone = knowing(&loaded(&gh).await.0, &key, &fake_github(200, Some(gone)).await);
+    assert_eq!(gone.actions(&key).await, Err(DomainError::NotFound("kolum#42".into())));
+}
+
+/// A provider on `gh` that knows `key` as `p` does.
+fn knowing(p: &GithubProvider, key: &IssueKey, gh: &FakeGithub) -> GithubProvider {
+    let other = provider(gh);
+    other.remember(&[p.known(key).unwrap()]);
+    other
+}
+
+#[tokio::test]
+async fn each_action_sends_its_mutation() {
+    use IssueAction::*;
+    let gh = fake_github(200, None).await;
+    let (p, _) = loaded(&gh).await;
+    let read = gh.seen.lock().unwrap().len();
+    let close = |reason| Close(Some(reason));
+    let (archive, delete) = (Archive { subtasks: vec![] }, Delete { subtasks: vec![] });
+    let project = |item: &str| json!({ "projectId": "PVT_1", "itemId": item });
+    let (issue, pull) = (json!({ "issueId": "I_42" }), json!({ "pullRequestId": "PR_43" }));
+    let state = |state: &str| json!({ "subscribableId": "I_42", "state": state });
+    let thumb = json!({ "subjectId": "I_42", "content": "THUMBS_UP" });
+    let reason = |reason: &str| json!({ "issueId": "I_42", "stateReason": reason });
+    let lock = json!({ "lockableId": "I_42" });
+    let cases = [
+        ("kolum#42", Watch, "updateSubscription", state("SUBSCRIBED")),
+        ("kolum#42", Unwatch, "updateSubscription", state("UNSUBSCRIBED")),
+        ("kolum#42", Vote, "addReaction", thumb.clone()),
+        ("kolum#42", Unvote, "removeReaction", thumb),
+        ("kolum#42", close(CloseReason::Completed), "closeIssue", reason("COMPLETED")),
+        ("kolum#42", close(CloseReason::NotPlanned), "closeIssue", reason("NOT_PLANNED")),
+        ("kolum#43", Close(None), "closePullRequest", pull.clone()),
+        ("kolum#42", Reopen, "reopenIssue", issue.clone()),
+        ("kolum#43", Reopen, "reopenPullRequest", pull),
+        ("kolum#42", Lock, "lockLockable", lock.clone()),
+        ("kolum#42", Unlock, "unlockLockable", lock),
+        ("kolum#42", Pin, "pinIssue", issue.clone()),
+        ("kolum#42", Unpin, "unpinIssue", issue.clone()),
+        ("kolum#42", archive, "archiveProjectV2Item", project("PVTI_aaa111")),
+        ("kolum#42", Unarchive, "unarchiveProjectV2Item", project("PVTI_aaa111")),
+        ("kolum#42", delete.clone(), "deleteIssue", issue),
+        ("draft-ccc333", delete, "deleteProjectV2Item", project("PVTI_ccc333")),
+    ];
+    for (key, action, ..) in &cases {
+        p.act(&IssueKey::parse(*key), action).await.unwrap();
+    }
+    let seen = gh.seen.lock().unwrap()[read..].to_vec();
+    assert_eq!(seen.len(), cases.len(), "one request each");
+    for (sent, (_, action, mutation, input)) in seen.iter().zip(cases) {
+        assert_eq!(sent["variables"], json!({ "input": input }), "{action:?}");
+        let query = sent["query"].as_str().unwrap();
+        assert!(query.contains(&format!(" {mutation}(input: $input)")), "{action:?}: {query}");
+    }
+    let pin = "mutation($input: PinIssueInput!) { pinIssue(input: $input) { clientMutationId } }";
+    assert_eq!(seen[11]["query"], pin);
+}
+
+#[tokio::test]
+async fn off_the_board_there_is_no_item_to_archive() {
+    let gh = fake_github(200, None).await;
+    let (p, _) = loaded(&gh).await;
+    p.search(&Query::Filter(Filter::default()), None).await.unwrap();
+    let asked = gh.seen.lock().unwrap().len();
+    let refused = p.act(&IssueKey::parse("kolum#50"), &IssueAction::Unarchive).await;
+    assert_eq!(refused, Err(DomainError::NotFound("kolum#50 is not in the project".into())));
+    assert_eq!(gh.seen.lock().unwrap().len(), asked, "nothing sent");
+}
+
+#[tokio::test]
+async fn a_mutation_github_refuses_is_an_error() {
+    let gh = fake_github(200, None).await;
+    let key = IssueKey::parse("kolum#42");
+    let refusal = r#"{"data":{"pinIssue":null},"errors":[{"message":"Maximum 3 pinned issues"}]}"#;
+    let p = knowing(&loaded(&gh).await.0, &key, &fake_github(200, Some(refusal)).await);
+    let refused = Err(DomainError::Transport("Maximum 3 pinned issues".into()));
+    assert_eq!(p.act(&key, &IssueAction::Pin).await, refused);
+    assert_eq!(p.act(&key, &IssueAction::Delete { subtasks: vec![] }).await, refused);
+    assert!(p.known(&key).is_ok(), "still there");
+}
+
+/// GitHub places an item after another: one that left the project cannot
+/// be the one a card lands after.
+#[tokio::test]
+async fn a_card_is_not_ranked_next_to_one_that_left() {
+    let subtasks = vec![];
+    for left in [
+        IssueAction::Delete { subtasks: subtasks.clone() },
+        IssueAction::Archive { subtasks: subtasks.clone() },
+    ] {
+        let gh = fake_github(200, None).await;
+        let (p, _) = loaded(&gh).await; // items aaa111 (#42), bbb222 (#43), ccc333 (draft)
+        p.act(&IssueKey::parse("kolum#42"), &left).await.unwrap();
+        let second = Rank::Before(IssueKey::parse("kolum#43"));
+        p.rank(&IssueKey::parse("draft-ccc333"), &second).await.unwrap();
+        let moved = gh.seen.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(moved["variables"]["item"], "PVTI_ccc333");
+        assert_eq!(moved["variables"]["after"], Value::Null, "{left:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_issue_is_known_no_more() {
+    let gh = fake_github(200, None).await;
+    let (p, _) = loaded(&gh).await;
+    let (gone, kept) = (IssueKey::parse("kolum#42"), IssueKey::parse("kolum#43"));
+    p.act(&gone, &IssueAction::Delete { subtasks: vec![] }).await.unwrap();
+    p.act(&kept, &IssueAction::Archive { subtasks: vec![] }).await.unwrap();
+    assert!(matches!(p.issue(&gone).await, Err(DomainError::NotFound(_))));
+    p.actions(&kept).await.expect("an archived one can still come back");
+}
+
+/// A key does not say the owner: `upstream/kolum#42` and `me/kolum#42` in
+/// one project are both `kolum#42`, and what is done to one could land on
+/// the other.
+#[tokio::test]
+async fn two_issues_of_one_key_take_no_action() {
+    let gh = fake_github(200, None).await;
+    let (p, _) = loaded(&gh).await;
+    let key = IssueKey::parse("kolum#42");
+    let one = p.known(&key).unwrap();
+    p.remember(std::slice::from_ref(&one));
+    p.actions(&key).await.expect("read again, it is the same one");
+    let other =
+        Known { content: "I_fork_42".into(), item: Some("PVTI_fork".into()), ..one.clone() };
+    // Read after the other or before it, and again alone.
+    for last in [&other, &one, &one] {
+        p.remember(std::slice::from_ref(last));
+        let asked = gh.seen.lock().unwrap().len();
+        let said =
+            "two issues are kolum#42, in repositories of different owners: do it in the browser";
+        let refused = Err(DomainError::Conflict(said.into()));
+        assert_eq!(p.actions(&key).await.map(drop), refused);
+        assert_eq!(p.act(&key, &IssueAction::Delete { subtasks: vec![] }).await, refused);
+        assert_eq!(gh.seen.lock().unwrap().len(), asked, "nothing sent");
+    }
+    p.actions(&IssueKey::parse("kolum#43")).await.expect("the others as before");
+}
+
+/// An issue off the board is not read again whole: kolum keeps what it did
+/// to it.
+#[tokio::test]
+async fn a_search_hit_says_whether_it_is_watched() {
+    let gh = fake_github(200, None).await;
+    let (p, _) = loaded(&gh).await;
+    p.search(&Query::Filter(Filter::default()), None).await.unwrap();
+    let off = IssueKey::parse("kolum#50");
+    let watched = async || p.issue(&off).await.unwrap().watched;
+    assert_eq!(watched().await, Some(false));
+    p.act(&off, &IssueAction::Watch).await.unwrap();
+    assert_eq!(watched().await, Some(true));
+    p.act(&off, &IssueAction::Vote).await.unwrap();
+    assert_eq!(watched().await, Some(true), "any other action leaves it");
+    p.act(&off, &IssueAction::Unwatch).await.unwrap();
+    assert_eq!(watched().await, Some(false));
+    assert_eq!(queries::SEARCH.matches("viewerSubscription").count(), 2);
 }

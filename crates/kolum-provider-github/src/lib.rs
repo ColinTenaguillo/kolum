@@ -6,6 +6,7 @@
 //! field. Issues, pull requests and draft issues are its cards; their
 //! bodies are Markdown, which RichText reads and writes as it is.
 
+mod actions;
 mod queries;
 mod settings;
 
@@ -39,6 +40,9 @@ struct Known {
     content: String,
     kind: String,
     issue: Issue,
+    /// Another content was read under the same key, which does not say the
+    /// owner of the repository.
+    twin: bool,
 }
 
 pub struct GithubProvider {
@@ -355,9 +359,9 @@ fn issue_of(
         url: content["url"].as_str().map(String::from),
         // GitHub keeps files as links in the Markdown body, not as a list.
         attachments: vec![],
-        watched: None,
+        watched: content["viewerSubscription"].as_str().map(|s| s == "SUBSCRIBED"),
     };
-    Some(Known { item: item.map(String::from), content: content_id, kind, issue })
+    Some(Known { item: item.map(String::from), content: content_id, kind, issue, twin: false })
 }
 
 fn item_of(node: &Value, status_field: &str, ranks: &HashMap<String, Priority>) -> Option<Known> {
@@ -450,7 +454,9 @@ impl GithubProvider {
     fn remember(&self, known: &[Known]) {
         let mut map = self.known.lock().unwrap_or_else(|e| e.into_inner());
         for k in known {
-            map.insert(k.issue.key.clone(), k.clone());
+            let held = map.get(&k.issue.key);
+            let twin = held.is_some_and(|held| held.twin || held.content != k.content);
+            map.insert(k.issue.key.clone(), Known { twin, ..k.clone() });
         }
     }
 
@@ -855,9 +861,6 @@ impl IssueWriter for GithubProvider {
 }
 
 #[async_trait]
-impl IssueActions for GithubProvider {}
-
-#[async_trait]
 impl UserDirectory for GithubProvider {
     async fn me(&self) -> Result<User> {
         let data = self.graphql(queries::VIEWER, json!({})).await?;
@@ -901,6 +904,7 @@ impl Provider for GithubProvider {
             Images,
             Rank,
             ExternalLinks,
+            Actions,
         ])
     }
 }

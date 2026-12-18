@@ -1,0 +1,38 @@
+{
+  "data": {
+    "nodes": [
+      {
+        "__typename": "Issue",
+        "state": "OPEN",
+        "locked": false,
+        "isPinned": false,
+        "viewerSubscription": "UNSUBSCRIBED",
+        "viewerCanSubscribe": true,
+        "viewerCanReact": true,
+        "viewerCanClose": true,
+        "viewerCanReopen": true,
+        "viewerCanDelete": true,
+        "reactionGroups": [
+          {
+            "content": "THUMBS_UP",
+            "viewerHasReacted": false
+          },
+          {
+            "content": "HEART",
+            "viewerHasReacted": true
+          }
+        ],
+        "repository": {
+          "viewerPermission": "ADMIN"
+        }
+      },
+      {
+        "__typename": "ProjectV2Item",
+        "isArchived": false,
+        "project": {
+          "viewerCanUpdate": true
+        }
+      }
+    ]
+  }
+}
