@@ -4,8 +4,9 @@
 
 use crate::board::BoardSnapshot;
 use kolum_domain::{
-    Board, EditableField, FieldValue, Issue, IssueKey, IssueLink, IssueRef, IssueUpdate, LinkId,
-    NewLink, Rank, RichText, Status, StatusId, Transition, TransitionId, User, UserId,
+    Board, EditableField, FieldValue, Issue, IssueAction, IssueKey, IssueLink, IssueRef,
+    IssueUpdate, LinkId, NewLink, Rank, RichText, Status, StatusId, Transition, TransitionId, User,
+    UserId,
 };
 use std::collections::BTreeMap;
 
@@ -184,6 +185,8 @@ pub enum Write {
     Rank(Rank),
     Link(NewLink),
     Unlink(LinkId),
+    /// Something done to the issue as a whole.
+    Act(IssueAction),
 }
 
 /// How a write shows on screen before the provider has answered.
@@ -196,13 +199,22 @@ pub enum Change {
     Rank(Rank),
     Link(IssueLink),
     Unlink(LinkId),
+    Watched(bool),
+    /// Off the board, with the sub-tasks that go along, as for `Deleted`.
+    Archived {
+        subtasks: Vec<IssueKey>,
+    },
+    Deleted {
+        subtasks: Vec<IssueKey>,
+    },
 }
 
-/// What a change does to one issue. A rank moves it in the board's list
-/// instead: see [`move_issue`].
+/// What a change does to one issue. A rank, an archive or a deletion acts
+/// on the board's list instead: see [`change_board`].
 fn apply(issue: &mut Issue, change: &Change) {
     match change {
-        Change::Rank(_) => {}
+        Change::Rank(_) | Change::Archived { .. } | Change::Deleted { .. } => {}
+        Change::Watched(watched) => issue.watched = Some(*watched),
         Change::Status(status) => issue.status = status.clone(),
         Change::Assignee(user) => issue.assignee = user.clone(),
         Change::Update(u) => u.apply_to(issue),
@@ -276,13 +288,21 @@ fn move_issue(issues: &mut Vec<Issue>, key: &IssueKey, rank: &Rank) {
     issues.insert(if matches!(rank, Rank::After(_)) { at + 1 } else { at }, issue);
 }
 
-/// What one change does to the board: a rank moves the card in the list,
-/// any other change the card. Nothing when the card is not there.
+/// What one change does to the board: a rank moves the card in the list, an
+/// archive or a deletion takes it out with its sub-tasks, any other change
+/// is the card's. Nothing when the card is not there.
 fn change_board(snapshot: &mut BoardSnapshot, key: &IssueKey, change: &Change) {
-    if let Change::Rank(rank) = change {
-        move_issue(&mut snapshot.issues, key, rank);
-    } else if let Some(issue) = snapshot.issues.iter_mut().find(|i| &i.key == key) {
-        apply(issue, change);
+    let issues = &mut snapshot.issues;
+    match change {
+        Change::Rank(rank) => move_issue(issues, key, rank),
+        Change::Archived { subtasks } | Change::Deleted { subtasks } => {
+            issues.retain(|i| &i.key != key && !subtasks.contains(&i.key));
+        }
+        _ => {
+            for issue in issues.iter_mut().filter(|i| &i.key == key) {
+                apply(issue, change);
+            }
+        }
     }
 }
 
@@ -310,7 +330,7 @@ pub fn supersedes(arrived: &Issue, held: &Issue) -> bool {
 /// one issue and not for a board, and no description to a Jira Cloud
 /// board. The description shown stays unless the copy carries one, even
 /// emptied, and is newer, as a Data Center board's can be; or the one shown
-/// carries none.
+/// carries none. Nor does a board often say whether the user watches.
 pub fn refresh(shown: &mut Issue, fresh: &Issue) {
     let only_here: Vec<_> = shown
         .fields
@@ -321,7 +341,8 @@ pub fn refresh(shown: &mut Issue, fresh: &Issue) {
     let newer = fresh.description.is_some()
         && (shown.description.is_none() || fresh.updated > shown.updated);
     let description = std::mem::take(&mut shown.description);
-    *shown = fresh.clone();
+    let watched = fresh.watched.or(shown.watched);
+    *shown = Issue { watched, ..fresh.clone() };
     shown.fields.extend(only_here);
     if !newer {
         shown.description = description;
@@ -392,13 +413,20 @@ impl Pending {
     }
 
     /// The provider took it when `asked` was the last board asked for.
-    /// The issue it read back after shows it, unless it is a rank (a read
-    /// has no order); else it shows until a board asked for after lands.
+    /// The issue it read back after shows it, unless it is the board's to
+    /// show (a read has no order, and does not say the card left) or the
+    /// read may not say it (who watches); else it shows until a board asked
+    /// for after lands. A deletion shows for good: an index may list the
+    /// issue long after.
     pub fn written(&mut self, op: u64, read_back: bool, asked: u64) {
         let Some(write) = self.changes.get_mut(&op) else { return };
-        match read_back && !matches!(write.change, Change::Rank(_)) {
-            true => self.refused(op),
-            false => write.taken_after = Some(asked),
+        match write.change {
+            Change::Deleted { .. } => write.taken_after = Some(u64::MAX),
+            Change::Rank(_) | Change::Watched(_) | Change::Archived { .. } => {
+                write.taken_after = Some(asked);
+            }
+            _ if read_back => self.refused(op),
+            _ => write.taken_after = Some(asked),
         }
     }
 
@@ -830,6 +858,76 @@ mod tests {
         assert_ne!(pending.over(&provider), provider, "asked for before it was taken");
         pending.landed(4);
         assert_eq!(pending.over(&provider), provider, "settled");
+    }
+
+    fn keys(s: &BoardSnapshot) -> Vec<&str> {
+        s.issues.iter().map(|i| i.key.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn what_is_deleted_or_archived_leaves_the_board_with_its_subtasks() {
+        let provider = load_board(&FakeProvider::new(), None).await.unwrap();
+        let subtasks = vec![IssueKey::parse("ACME-21")];
+        for change in
+            [Change::Deleted { subtasks: subtasks.clone() }, Change::Archived { subtasks }]
+        {
+            let mut pending = Pending::default();
+            let op = pending.begin(IssueKey::parse("ACME-5"), change);
+            let shown = pending.over(&provider);
+            let mut left = keys(&provider);
+            left.retain(|k| !["ACME-5", "ACME-21"].contains(k));
+            assert_eq!(keys(&shown), left);
+            pending.refused(op);
+            assert_eq!(pending.over(&provider), provider, "refused: back where they were");
+        }
+    }
+
+    /// A board may be read from an index that still lists the issue long
+    /// after: a deletion the provider took holds for good.
+    #[tokio::test]
+    async fn a_deletion_taken_never_comes_back() {
+        let provider = load_board(&FakeProvider::new(), None).await.unwrap();
+        let mut pending = Pending::default();
+        let op = pending.begin(IssueKey::parse("ACME-5"), Change::Deleted { subtasks: vec![] });
+        pending.written(op, false, 3);
+        pending.landed(4);
+        pending.landed(400);
+        assert!(!keys(&pending.over(&provider)).contains(&"ACME-5"));
+    }
+
+    /// The issue read back says neither that it left the board nor, on a
+    /// board's copy, who watches it.
+    #[tokio::test]
+    async fn watched_and_archived_show_until_a_board_asked_for_after_lands() {
+        let provider = load_board(&FakeProvider::new(), None).await.unwrap();
+        for change in [Change::Watched(true), Change::Archived { subtasks: vec![] }] {
+            let mut pending = Pending::default();
+            let op = pending.begin(IssueKey::parse("ACME-5"), change.clone());
+            pending.written(op, true, 3);
+            pending.landed(3);
+            assert_ne!(pending.over(&provider), provider, "{change:?}");
+            pending.landed(4);
+            assert_eq!(pending.over(&provider), provider, "{change:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn watching_shows_on_the_open_issue_at_once() {
+        let issue = FakeProvider::new().issue(&IssueKey::parse("ACME-5")).await.unwrap();
+        let mut pending = Pending::default();
+        pending.begin(issue.key.clone(), Change::Watched(true));
+        assert_eq!(pending.on(issue).watched, Some(true));
+    }
+
+    /// A board's copy often does not say who watches the issue.
+    #[tokio::test]
+    async fn a_copy_that_does_not_say_keeps_the_issue_watched() {
+        let issue = FakeProvider::new().issue(&IssueKey::parse("ACME-5")).await.unwrap();
+        for (said, then) in [(None, Some(true)), (Some(false), Some(false))] {
+            let mut shown = Issue { watched: Some(true), ..issue.clone() };
+            refresh(&mut shown, &Issue { watched: said, ..issue.clone() });
+            assert_eq!(shown.watched, then, "the copy says {said:?}");
+        }
     }
 
     /// A description on its way: `e` would open the one before.

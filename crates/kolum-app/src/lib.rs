@@ -2,6 +2,7 @@
 //! this crate: it sends a [`Command`] and later receives an [`Event`], and
 //! never waits on the network itself.
 
+mod actions;
 mod board;
 mod describe;
 mod issue_store;
@@ -13,6 +14,7 @@ mod store;
 mod write;
 mod writer;
 
+pub use actions::{ActionOffer, Choice, action_writes, chosen, offer_actions};
 pub use board::{BoardSnapshot, load_board, sync_board};
 pub use describe::{changed_since, description_update, merge_drafts, new_issue, titled};
 pub use mentions::{Whom, mention, mentioned, whom};
