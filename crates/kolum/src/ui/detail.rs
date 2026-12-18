@@ -495,6 +495,9 @@ fn header(issue: &Issue, theme: &Theme, cols: u16) -> Vec<Line<'static>> {
         ));
     }
     status.push(Span::styled(format!(" ⋅ {}", glyph::datetime(issue.created)), muted));
+    if issue.watched == Some(true) {
+        status.push(Span::styled(" ⋅ watching", muted));
+    }
     vec![
         Line::from(crumbs),
         Line::default(),

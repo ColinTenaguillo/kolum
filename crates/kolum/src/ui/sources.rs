@@ -5,8 +5,8 @@ use super::picker::{Pick, PickerSource};
 use super::rich;
 use crate::keymap::{Action, Keymap};
 use crate::theme::Theme;
-use kolum_app::parse_query;
-use kolum_domain::{Filter, Issue, Query, UserId};
+use kolum_app::{Choice, parse_query};
+use kolum_domain::{CloseReason, Filter, Issue, IssueAction, Query, UserId};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 
@@ -287,6 +287,63 @@ impl PickerSource for TransitionChoice {
     fn act(&self, ts: &[Self::Item], action: Action) -> Option<Pick> {
         (action == Action::Confirm)
             .then(|| Pick::Transition { keys: self.keys.clone(), transition: ts[0].clone() })
+    }
+}
+
+/// What can be done to the issues in `keys`, as a whole.
+pub struct ActionChoice {
+    pub keys: Vec<kolum_domain::IssueKey>,
+    pub choices: Vec<Choice>,
+}
+
+impl PickerSource for ActionChoice {
+    type Item = Choice;
+
+    fn title(&self) -> String {
+        titled("Actions", &self.keys)
+    }
+
+    fn candidates(&self, _query: &str) -> Vec<Self::Item> {
+        self.choices.clone()
+    }
+
+    /// How many of the issues it is open on, when not all, and what goes
+    /// along.
+    fn haystack(&self, choice: &Self::Item) -> String {
+        let some =
+            (choice.on.len() < choice.of).then(|| format!("{} of {}", choice.on.len(), choice.of));
+        let along = match choice.subtasks().len() {
+            0 => None,
+            1 => Some("with 1 sub-task".to_string()),
+            n => Some(format!("with {n} sub-tasks")),
+        };
+        let more: Vec<String> = some.into_iter().chain(along).collect();
+        let more = if more.is_empty() { "".into() } else { format!(" ({})", more.join(", ")) };
+        format!("{}{more}", action_name(choice.action()))
+    }
+
+    fn act(&self, choices: &[Self::Item], action: Action) -> Option<Pick> {
+        (action == Action::Confirm).then(|| Pick::Act(choices[0].clone()))
+    }
+}
+
+pub fn action_name(action: &IssueAction) -> &'static str {
+    match action {
+        IssueAction::Watch => "Watch",
+        IssueAction::Unwatch => "Stop watching",
+        IssueAction::Vote => "Vote",
+        IssueAction::Unvote => "Take the vote back",
+        IssueAction::Close(None) => "Close",
+        IssueAction::Close(Some(CloseReason::Completed)) => "Close as completed",
+        IssueAction::Close(Some(CloseReason::NotPlanned)) => "Close as not planned",
+        IssueAction::Reopen => "Reopen",
+        IssueAction::Lock => "Lock the conversation",
+        IssueAction::Unlock => "Unlock the conversation",
+        IssueAction::Pin => "Pin",
+        IssueAction::Unpin => "Unpin",
+        IssueAction::Archive { .. } => "Archive",
+        IssueAction::Unarchive => "Unarchive",
+        IssueAction::Delete { .. } => "Delete…",
     }
 }
 
@@ -693,6 +750,28 @@ mod tests {
         let picked = source.act(&[row], Action::Confirm);
         let Some(Pick::SetField { value, .. }) = picked else { panic!("{picked:?}") };
         value
+    }
+
+    #[test]
+    fn a_choice_says_how_many_and_what_goes_along() {
+        let label = |action: &IssueAction, on: usize, of: usize| {
+            let one = (IssueKey::parse("P-1"), action.clone());
+            let mut on = vec![one; on];
+            // The sub-tasks are the first issue's.
+            for (_, action) in &mut on[1..] {
+                *action = IssueAction::Archive { subtasks: vec![] };
+            }
+            let source = ActionChoice { keys: vec![], choices: vec![] };
+            source.haystack(&Choice { on, of })
+        };
+        let archive = |n: u64| IssueAction::Archive {
+            subtasks: (0..n).map(|n| IssueKey::new("P", "-", n)).collect(),
+        };
+        assert_eq!(label(&archive(0), 1, 1), "Archive");
+        assert_eq!(label(&archive(3), 1, 1), "Archive (with 3 sub-tasks)");
+        assert_eq!(label(&archive(1), 3, 5), "Archive (3 of 5, with 1 sub-task)");
+        assert_eq!(label(&IssueAction::Watch, 3, 5), "Watch (3 of 5)");
+        assert_eq!(label(&IssueAction::Delete { subtasks: vec![] }, 1, 1), "Delete…");
     }
 
     /// An option is set as the provider spells it, spaces and all.

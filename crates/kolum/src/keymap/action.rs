@@ -1,6 +1,8 @@
 //! Everything a key can do, by name. The name is the only thing the
 //! config knows: `"L" = "move_card_right"`.
 
+use kolum_domain::ActionKind;
+
 macro_rules! actions {
     ($($variant:ident $name:literal $desc:literal,)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -62,6 +64,13 @@ actions! {
     ViewPictures "view_pictures" "The issue's pictures, full screen",
     Comment "comment" "Add a comment",
     EditComment "edit_comment" "Edit one of your comments in $EDITOR",
+    IssueActions "issue_actions" "What can be done to the issue",
+    Watch "watch" "Watch the issue, or stop",
+    Vote "vote" "Vote for the issue, or take it back",
+    CloseIssue "close_issue" "Close the issue, or reopen it",
+    Lock "lock" "Lock the conversation, or unlock it",
+    Pin "pin" "Pin the issue, or unpin it",
+    Archive "archive" "Archive the issue, or bring it back",
     OpenBrowser "open_browser" "Open in the browser",
     CopyKey "copy_key" "Copy the key",
     CopyUrl "copy_url" "Copy the URL",
@@ -109,7 +118,21 @@ impl Action {
                 | Action::Clone
                 | Action::AddLink
                 | Action::RemoveLink
-        )
+                | Action::IssueActions
+        ) || self.on_the_whole().is_some()
+    }
+
+    /// What it does to an issue as a whole, or undoes.
+    pub fn on_the_whole(self) -> Option<ActionKind> {
+        Some(match self {
+            Action::Watch => ActionKind::Watch,
+            Action::Vote => ActionKind::Vote,
+            Action::CloseIssue => ActionKind::Close,
+            Action::Lock => ActionKind::Lock,
+            Action::Pin => ActionKind::Pin,
+            Action::Archive => ActionKind::Archive,
+            _ => return None,
+        })
     }
 }
 

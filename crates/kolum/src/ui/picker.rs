@@ -38,6 +38,8 @@ pub enum Pick {
         keys: Vec<kolum_domain::IssueKey>,
         transition: kolum_domain::Transition,
     },
+    /// Something to do to the issues it is open on.
+    Act(kolum_app::Choice),
     Assign {
         keys: Vec<kolum_domain::IssueKey>,
         user: Option<kolum_domain::User>,

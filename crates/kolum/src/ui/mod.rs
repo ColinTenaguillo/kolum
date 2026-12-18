@@ -25,8 +25,10 @@ use crate::theme::{self, Theme};
 use board::{BoardView, DrawCtx};
 use detail::DetailView;
 use input::Input;
-use kolum_app::{Command, Event, IssueDetail, description_update, merge_drafts, titled};
-use kolum_domain::{IssueKey, User};
+use kolum_app::{
+    ActionOffer, Choice, Command, Event, IssueDetail, description_update, merge_drafts, titled,
+};
+use kolum_domain::{ActionKind, IssueAction, IssueKey, User};
 use picker::{AnyPicker, Pick, Picker, Waker};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
@@ -103,6 +105,13 @@ struct Mentioning {
     /// Named by no one: they go as written.
     left: Vec<String>,
     choosing: bool,
+}
+
+/// What can be done to these issues, asked for a key's action on them or,
+/// with no `kind`, for the menu.
+struct Asked {
+    keys: Vec<IssueKey>,
+    kind: Option<ActionKind>,
 }
 
 /// An issue's pictures, and the one on screen.
@@ -249,6 +258,9 @@ pub struct Settings {
     ///
     /// [`Capability::Mentions`]: kolum_domain::Capability::Mentions
     pub mentions: bool,
+    /// The provider says what can be done to an issue as a whole, and does
+    /// it.
+    pub actions: bool,
 }
 
 pub type IssueAt = std::sync::Arc<dyn Fn(&str) -> Option<IssueKey> + Send + Sync>;
@@ -273,6 +285,7 @@ impl Settings {
             issue_at: std::sync::Arc::new(|_| None),
             links: false,
             mentions: false,
+            actions: false,
         }
     }
 }
@@ -381,11 +394,19 @@ pub struct App {
     issue_at: IssueAt,
     links: bool,
     mentions: bool,
+    actions: bool,
+    /// What can be done to issues, asked for and not answered yet: one per
+    /// key, as a card may be watched right after another.
+    acting: Vec<Asked>,
     /// A comment back from `$EDITOR` whose `@names` are being found.
     mentioning: Option<Mentioning>,
     /// The kinds of link, once read.
     link_types: Option<Vec<kolum_domain::LinkType>>,
     pub quit: bool,
+}
+
+fn names(keys: &[IssueKey]) -> String {
+    keys.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")
 }
 
 /// A picture ready to draw, if it is.
@@ -477,6 +498,8 @@ impl App {
             issue_at: settings.issue_at,
             links: settings.links,
             mentions: settings.mentions,
+            actions: settings.actions,
+            acting: vec![],
             mentioning: None,
             link_types: None,
             quit: false,
@@ -710,8 +733,9 @@ impl App {
             Event::Transitions { key, result } => self.on_transitions(key, result),
             Event::EditableFields { key, result } => self.open_field_picker(key, result),
             Event::LinkTypes { key, result } => self.open_relation_picker(key, result),
-            // Nothing on the screen asks for these yet.
-            Event::Actions(_) | Event::Deleted { .. } => {}
+            Event::Actions(read) => self.on_actions(read),
+            // Nothing on the screen deletes yet.
+            Event::Deleted { .. } => {}
             Event::Sprints(result) => self.open_sprint_picker(result),
             Event::Written { op, key, issue } => self.written(op, key, issue.as_deref()),
             Event::WriteFailed { op, key, error } => self.write_failed(op, key, error),
@@ -1281,8 +1305,66 @@ impl App {
             Action::Transition => self.ask_transitions(keys, None),
             Action::Assign => self.open_user_picker(keys, None),
             Action::AssignMe => self.assign_me(keys),
-            _ => self.first_issue_action(action, keys[0].clone()),
+            Action::IssueActions => self.ask_actions(keys, None),
+            _ => match action.on_the_whole() {
+                Some(kind) => self.ask_actions(keys, Some(kind)),
+                None => self.first_issue_action(action, keys[0].clone()),
+            },
         }
+    }
+
+    fn ask_actions(&mut self, keys: Vec<IssueKey>, kind: Option<ActionKind>) {
+        if !self.actions {
+            return self.say("This provider has no such action in kolum", Level::Warn);
+        }
+        self.effects.push(Effect::Send(Command::Actions(keys.clone())));
+        self.acting.push(Asked { keys, kind });
+    }
+
+    /// What can be done to issues, to the first request for them; an answer
+    /// no one waits for is ignored. An issue that could not be read is left
+    /// out, and said.
+    fn on_actions(&mut self, read: Vec<(IssueKey, kolum_domain::Result<Vec<IssueAction>>)>) {
+        let same = |asked: &Asked| asked.keys.iter().eq(read.iter().map(|(key, _)| key));
+        let Some(at) = self.acting.iter().position(same) else { return };
+        let asked = self.acting.remove(at);
+        let mut open = vec![];
+        let mut unread = vec![];
+        for (key, result) in read {
+            match result {
+                Ok(actions) => open.push((key, actions)),
+                Err(e) => unread.push(format!("{key}: {e}")),
+            }
+        }
+        self.offered(kolum_app::offer_actions(&open, asked.kind), &asked);
+        if !unread.is_empty() {
+            self.say(unread.join("; "), Level::Error);
+        }
+    }
+
+    /// The one place an offer is carried out, whether a key or the menu led
+    /// to it.
+    fn offered(&mut self, offer: ActionOffer, asked: &Asked) {
+        match offer {
+            ActionOffer::Nothing => {
+                let what = asked.kind.map_or("No action".into(), |kind| format!("{kind:?}"));
+                let not = if asked.kind.is_some() { " not" } else { "" };
+                self.say(format!("{what} is{not} open on {}", names(&asked.keys)), Level::Info)
+            }
+            ActionOffer::Take(choice) => self.act(choice),
+            ActionOffer::Confirm(_) => self.say("Deleting is not available yet", Level::Warn),
+            ActionOffer::Choose(choices) => {
+                let source = sources::ActionChoice { keys: asked.keys.clone(), choices };
+                self.open_picker(Box::new(Picker::new(source, self.waker.clone())));
+            }
+        }
+    }
+
+    fn act(&mut self, choice: Choice) {
+        self.write(kolum_app::action_writes(&choice));
+        let keys: Vec<IssueKey> = choice.on.iter().map(|(key, _)| key.clone()).collect();
+        let what = sources::action_name(choice.action());
+        self.say(format!("{}: {what}", names(&keys)), Level::Info);
     }
 
     /// The actions that take one issue: on a range, its first.
@@ -1545,7 +1627,7 @@ impl App {
     fn transition(&mut self, keys: Vec<IssueKey>, t: kolum_domain::Transition) {
         let statuses: Vec<_> =
             keys.iter().map(|k| (k.clone(), self.issue(k).map(|i| i.status.id.clone()))).collect();
-        let names = keys.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ");
+        let names = names(&keys);
         match kolum_app::transition_writes(&t, &statuses) {
             Ok(writes) => {
                 self.write(writes);
@@ -1619,10 +1701,12 @@ impl App {
         self.say(format!("{key} saved"), Level::Info);
     }
 
-    /// The provider refused a write: it is no longer shown, and the text of
-    /// an `e` is kept as a draft, for the next `e`.
+    /// The provider refused a write, or never answered: it is no longer
+    /// shown, a sync says what came of it, and the text of an `e` is kept
+    /// as a draft, for the next `e`.
     fn write_failed(&mut self, op: u64, key: IssueKey, error: kolum_domain::DomainError) {
         self.pending.refused(op);
+        self.sync_soon();
         self.show();
         let draft = match self.saving.remove(&op) {
             Some(draft) => {
@@ -2479,6 +2563,10 @@ impl App {
             Pick::Theme(name) => self.set_theme(&name),
             Pick::OnIssues(action, keys) => self.issue_action(action, keys),
             Pick::Transition { keys, transition } => self.transition(keys, transition),
+            Pick::Act(choice) => {
+                let keys = choice.on.iter().map(|(key, _)| key.clone()).collect();
+                self.offered(kolum_app::chosen(choice), &Asked { keys, kind: None });
+            }
             Pick::Assign { keys, user } => self.assign(keys, user),
             Pick::Mention(user) => self.mentioned(Some(&user)),
             Pick::People(tokens) => self.show_people(&tokens),
