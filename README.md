@@ -45,6 +45,8 @@ and issues laid out like the web app.
   with a preview and remote search (raw JQL with `!`)
 - Move, assign, comment, edit and clone, on screen before the tracker answers
   and undone with its own message if it refuses
+- Watch, vote, close, lock, pin and archive, offered where the tracker allows
+  it
 - Edit titles, descriptions and comments as Markdown in `$EDITOR`, and any
   other field its own way
 - `@name` or `@"first last"` in a comment mentions whoever it names on Jira
@@ -218,8 +220,9 @@ issues for one action, `Ctrl-Space` switches between local and remote,
 | `I` | In an issue: edit one of your comments in `$EDITOR`, picked among them when there are several |
 | `E` (issue view) | Edit any field the issue lets you set, each its own way |
 | `Space l` · `Space L` (issue view) | Link the issue to another: a relation, then the issue, by key or search · remove one of its links (Jira) |
+| `w` · `Space m` | Watch the issue, or stop · everything that can be done to it, on a card, the open issue or a range; `vote`, `close_issue`, `lock`, `pin` and `archive` run from `Space p`, `:` or a key of your own |
 | `c` · `C` | Create an issue in `$EDITOR` · clone the card |
-| `v` | Visual mode: a range of cards for one action (`t` `H` `L` `Space a` `yy` `C`) |
+| `v` | Visual mode: a range of cards for one action (`t` `H` `L` `w` `Space m` `Space a` `yy` `C`) |
 
 ### The rest
 

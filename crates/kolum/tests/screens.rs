@@ -6,16 +6,23 @@ use kolum::config::UiConfig;
 use kolum::keymap::{Key, Keymap, parse_keys};
 use kolum::ui::{App, EditPurpose, Effect, Settings};
 use kolum_app::{Command, Event, IssueDetail, load_board};
-use kolum_domain::{IssueKey, IssueReader, Provider, UserDirectory};
+use kolum_domain::{DomainError, IssueAction, IssueKey, IssueReader, Provider, UserDirectory};
 use kolum_provider_fake::FakeProvider;
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn settings() -> Settings {
     // No sync on its own: deadlines stay the test's to decide.
     let ui = UiConfig { sync_secs: 0, ..UiConfig::default() };
-    Settings { ui, writable: true, links: true, mentions: true, ..Settings::default() }
+    Settings {
+        ui,
+        writable: true,
+        links: true,
+        mentions: true,
+        actions: true,
+        ..Settings::default()
+    }
 }
 
 async fn loaded_with(settings: Settings) -> App {
@@ -2043,6 +2050,195 @@ async fn transitions_event(key: &str) -> Event {
     let key = IssueKey::parse(key);
     let result = FakeProvider::new().transitions(&key).await;
     Event::Transitions { key, result }
+}
+
+/// What the demo lets one do to each of these issues, as it starts.
+async fn actions_event(keys: &[&str]) -> Event {
+    use kolum_domain::IssueActions;
+    let fake = FakeProvider::new();
+    let mut read = vec![];
+    for key in keys.iter().map(|k| IssueKey::parse(*k)) {
+        let open = fake.actions(&key).await;
+        read.push((key, open));
+    }
+    Event::Actions(read)
+}
+
+/// The issues the effects act on, each with what is done to it.
+fn acts(app: &mut App) -> Vec<(String, IssueAction)> {
+    let act = |(_, key, write)| match write {
+        kolum_app::Write::Act(action) => (key, action),
+        other => panic!("{other:?}"),
+    };
+    writes(app.take_effects()).into_iter().map(act).collect()
+}
+
+/// The op of the only write sent.
+fn op(app: &mut App) -> u64 {
+    let sent = writes(app.take_effects());
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    sent[0].0
+}
+
+#[tokio::test]
+async fn w_watches_the_card_at_once() {
+    let mut app = loaded().await;
+    app.take_effects();
+    press(&mut app, "w");
+    let nine = IssueKey::parse("ACME-9");
+    assert_eq!(app.take_effects(), [Effect::Send(Command::Actions(vec![nine]))]);
+    app.on_event(actions_event(&["ACME-9"]).await);
+    assert_eq!(acts(&mut app), [("ACME-9".into(), IssueAction::Watch)], "one way: not asked");
+    assert!(screen(&mut app, 120, 30).contains("ACME-9: Watch"));
+}
+
+/// Two cards in a row, typed faster than the tracker answers.
+#[tokio::test]
+async fn the_next_card_watched_does_not_lose_the_one_before() {
+    let mut app = loaded().await;
+    press(&mut app, "wjw");
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-9"]).await);
+    app.on_event(actions_event(&["ACME-16"]).await);
+    let watched: Vec<_> = acts(&mut app).into_iter().map(|(key, _)| key).collect();
+    assert_eq!(watched, ["ACME-9", "ACME-16"]);
+    app.on_event(actions_event(&["ACME-9"]).await);
+    assert!(app.take_effects().is_empty(), "an answer no one waits for");
+}
+
+#[tokio::test]
+async fn the_menu_of_an_issue() {
+    let mut app = loaded().await;
+    press(&mut app, "ll<Space>m");
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-5"]).await);
+    settle(&mut app);
+    insta::assert_snapshot!(screen(&mut app, 120, 30));
+    press(&mut app, "Pin");
+    settle(&mut app);
+    press(&mut app, "<CR>");
+    assert_eq!(acts(&mut app), [("ACME-5".into(), IssueAction::Pin)]);
+}
+
+#[tokio::test]
+async fn a_range_says_how_many_each_choice_is_open_on() {
+    let mut app = loaded().await;
+    press(&mut app, "vj<Space>m");
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-9", "ACME-16"]).await);
+    settle(&mut app);
+    let shown = screen(&mut app, 120, 30);
+    assert!(shown.contains("Actions ACME-9, ACME-16"), "{shown}");
+    assert!(shown.contains("Vote (1 of 2)") && !shown.contains("Watch ("), "{shown}");
+    press(&mut app, "Vote");
+    settle(&mut app);
+    press(&mut app, "<CR>");
+    assert_eq!(acts(&mut app), [("ACME-16".into(), IssueAction::Vote)], "not on one's own");
+}
+
+#[tokio::test]
+async fn an_action_open_on_no_card_says_so() {
+    let mut app = loaded().await;
+    press(&mut app, ":pin<CR>");
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-9"]).await);
+    assert!(app.take_effects().is_empty());
+    assert!(screen(&mut app, 120, 30).contains("Pin is not open on ACME-9"));
+    press(&mut app, "<Space>m");
+    app.on_event(Event::Actions(vec![(IssueKey::parse("ACME-9"), Ok(vec![]))]));
+    assert!(screen(&mut app, 120, 30).contains("No action is open on ACME-9"));
+}
+
+#[tokio::test]
+async fn an_issue_that_cannot_be_read_is_named_and_left_out() {
+    let mut app = loaded().await;
+    press(&mut app, "vjw");
+    app.take_effects();
+    let Event::Actions(mut read) = actions_event(&["ACME-9", "ACME-16"]).await else { panic!() };
+    read[0].1 = Err(DomainError::NotFound("ACME-9".into()));
+    app.on_event(Event::Actions(read));
+    assert_eq!(acts(&mut app), [("ACME-16".into(), IssueAction::Watch)]);
+    assert!(screen(&mut app, 120, 30).contains("not found: ACME-9"));
+}
+
+#[tokio::test]
+async fn an_archived_card_leaves_the_board_and_a_refusal_puts_it_back() {
+    let mut app = loaded().await;
+    press(&mut app, ":archive<CR>");
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-9"]).await);
+    let shown = screen(&mut app, 160, 40);
+    assert!(!shown.contains("ACME-9 "), "{shown}");
+    assert_eq!(selected(&app), "ACME-16");
+    let op = op(&mut app);
+    assert_eq!(app.deadline(), None);
+    let error = DomainError::Unauthorized("no right to archive".into());
+    app.on_event(Event::WriteFailed { op, key: IssueKey::parse("ACME-9"), error });
+    assert!(screen(&mut app, 160, 40).contains("ACME-9 "), "back");
+    let due = app.deadline().expect("only the tracker knows: a sync");
+    assert!(due <= Instant::now() + Duration::from_secs(6));
+}
+
+#[tokio::test]
+async fn an_archived_issue_stays_open() {
+    let mut app = loaded().await;
+    press(&mut app, "ll<CR>");
+    detail_of(&mut app, "ACME-5").await;
+    press(&mut app, ":archive<CR>");
+    app.take_effects();
+    app.on_event(actions_event(&["ACME-5"]).await);
+    let (op, key) = (op(&mut app), IssueKey::parse("ACME-5"));
+    app.on_event(Event::Written { op, key: key.clone(), issue: None });
+    assert_eq!(app.open_issue(), Some(&key));
+    press(&mut app, "<Space>m");
+    app.on_event(Event::Actions(vec![(key, Ok(vec![IssueAction::Unarchive]))]));
+    settle(&mut app);
+    assert!(screen(&mut app, 120, 30).contains("Unarchive"));
+}
+
+/// The board's copies do not say who watches: the open issue, read whole,
+/// does not forget it for that.
+#[tokio::test]
+async fn the_open_issue_says_it_is_watched() {
+    let mut app = loaded().await;
+    press(&mut app, "ll<CR>");
+    detail_of(&mut app, "ACME-5").await;
+    assert!(!screen(&mut app, 120, 30).contains("watching"));
+    let fake = FakeProvider::new();
+    let five = IssueKey::parse("ACME-5");
+    let mut issue = fake.issue(&five).await.unwrap();
+    issue.watched = Some(true);
+    app.on_event(Event::IssueLoaded(std::sync::Arc::new(IssueDetail {
+        issue,
+        comments: vec![],
+        activity: vec![],
+        layout: None,
+        children: vec![],
+        external_links: None,
+    })));
+    assert!(screen(&mut app, 120, 30).contains(" ⋅ watching"));
+    let snapshot = load_board(&fake, None).await.unwrap();
+    app.on_event(Event::BoardLoaded { snapshot, fresh: true, request: 1 });
+    assert!(screen(&mut app, 120, 30).contains(" ⋅ watching"), "the board does not say");
+    press(&mut app, "w");
+    app.take_effects();
+    app.on_event(Event::Actions(vec![(five, Ok(vec![IssueAction::Unwatch]))]));
+    assert_eq!(acts(&mut app), [("ACME-5".into(), IssueAction::Unwatch)]);
+    assert!(!screen(&mut app, 120, 30).contains(" ⋅ watching"), "at once");
+}
+
+#[tokio::test]
+async fn an_action_the_provider_does_not_take_says_why() {
+    for (settings, why) in [
+        (Settings { writable: false, ..settings() }, "read-only"),
+        (Settings { actions: false, ..settings() }, "This provider has no such action in kolum"),
+    ] {
+        let mut app = loaded_with(settings).await;
+        app.take_effects();
+        press(&mut app, "w");
+        assert!(app.take_effects().is_empty(), "{why}");
+        assert!(screen(&mut app, 120, 30).contains(why), "{why}");
+    }
 }
 
 fn writes(effects: Vec<Effect>) -> Vec<(u64, String, kolum_app::Write)> {
