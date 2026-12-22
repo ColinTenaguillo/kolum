@@ -18,6 +18,9 @@ pub enum DomainError {
     Unsupported(Capability),
     #[error("transport: {0}")]
     Transport(String),
+    /// What changed since a time could not be read whole: read everything.
+    #[error("changes not read whole: {0}")]
+    Incomplete(String),
 }
 
 pub type Result<T> = std::result::Result<T, DomainError>;

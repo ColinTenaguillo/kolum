@@ -30,6 +30,8 @@ pub struct FakeProvider {
     /// end when `None`.
     comments: Mutex<Option<usize>>,
     reading: Mutex<actions::Reading>,
+    /// Whether what changed comes back incomplete, as a read paged too slowly.
+    incomplete: std::sync::atomic::AtomicBool,
 }
 
 /// What tests make of the bulk reads, and see of them.
@@ -287,7 +289,13 @@ impl FakeProvider {
             bulk: Mutex::default(),
             comments: Mutex::default(),
             reading: Mutex::default(),
+            incomplete: Default::default(),
         }
+    }
+
+    /// Every read of what changed from now on comes back incomplete.
+    pub fn leave_changes_incomplete(&self) {
+        self.incomplete.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The next transition answers only after `by`.
@@ -410,6 +418,9 @@ impl BoardSource for FakeProvider {
         token: Option<PageToken>,
     ) -> Result<Page<Issue>> {
         self.board(id).await?;
+        if since.is_some() && self.incomplete.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(DomainError::Incomplete("paged too slowly".into()));
+        }
         // Epics live above the board, as on Jira: they are parents, not cards.
         let issues = self
             .state()

@@ -93,15 +93,22 @@ pub async fn sync_board(
     cached.board = provider.board(&id).await?;
     let most = cached.board.most_issues();
     if provider.capabilities().supports(Capability::ChangedSince) {
-        let (changed, mut order) = tokio::try_join!(
+        let read = tokio::try_join!(
             all_issues(provider, &id, Some(since), most),
             provider.board_keys(&id)
-        )?;
-        order.truncate(most);
-        cached.merge(changed);
-        cached.order_by(&order);
-        if cached.issues.len() == order.len() {
-            return Ok(cached);
+        );
+        match read {
+            Ok((changed, mut order)) => {
+                order.truncate(most);
+                cached.merge(changed);
+                cached.order_by(&order);
+                if cached.issues.len() == order.len() {
+                    return Ok(cached);
+                }
+            }
+            // Read whole below.
+            Err(DomainError::Incomplete(_)) => {}
+            Err(error) => return Err(error),
         }
     }
     cached.issues = all_issues(provider, &id, None, most).await?;
@@ -258,6 +265,19 @@ mod tests {
         let whole = load_board(&fake, None).await.unwrap();
         let mut cached = whole.clone();
         cached.issues.remove(3);
+        let synced = sync_board(&fake, cached, OffsetDateTime::now_utc()).await.unwrap();
+        assert_eq!(synced, whole);
+    }
+
+    /// What changed, read too slowly to be whole, is read again with the
+    /// rest of the board, not left out nor told as a failure.
+    #[tokio::test]
+    async fn a_sync_whose_changes_come_incomplete_reads_the_whole_board() {
+        let fake = FakeProvider::new();
+        let whole = load_board(&fake, None).await.unwrap();
+        let mut cached = whole.clone();
+        cached.issues[0].title = "as it was".into();
+        fake.leave_changes_incomplete();
         let synced = sync_board(&fake, cached, OffsetDateTime::now_utc()).await.unwrap();
         assert_eq!(synced, whole);
     }
