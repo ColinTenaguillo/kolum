@@ -1,4 +1,6 @@
-use kolum_domain::{Board, BoardId, Capability, DomainError, Issue, Provider, Query, Result};
+use kolum_domain::{
+    Board, BoardId, Capability, DomainError, Issue, IssueKey, Provider, Query, Result,
+};
 use time::OffsetDateTime;
 
 /// A board and its cards, as last loaded.
@@ -79,7 +81,8 @@ pub async fn load_board(provider: &dyn Provider, id: Option<BoardId>) -> Result<
 /// Brings a cached snapshot up to date: the configuration again (it is
 /// small and columns do change), and the issues updated since in the
 /// board's order now, or every issue when the provider cannot tell which
-/// changed.
+/// changed, says it could not read them whole, or they fill the board's
+/// cap: some may have been cut.
 ///
 /// The order is read apart: a rank changes no issue's `updated`. An issue
 /// that left the board goes with it; one that entered it unchanged is in
@@ -98,11 +101,8 @@ pub async fn sync_board(
             provider.board_keys(&id)
         );
         match read {
-            Ok((changed, mut order)) => {
-                order.truncate(most);
-                cached.merge(changed);
-                cached.order_by(&order);
-                if cached.issues.len() == order.len() {
+            Ok((changed, order)) => {
+                if merged(&mut cached, changed, order, most) {
                     return Ok(cached);
                 }
             }
@@ -113,6 +113,26 @@ pub async fn sync_board(
     }
     cached.issues = all_issues(provider, &id, None, most).await?;
     Ok(cached)
+}
+
+/// What changed, merged into the cached issues in the board's order; false
+/// when that may not be the board: the order names a key the cache lacks,
+/// or the changes fill `most`, so the oldest may have been cut. That one
+/// errs on the safe side: exactly `most`, or changes ranked past the board's
+/// `most`, read the board again for nothing.
+fn merged(
+    cached: &mut BoardSnapshot,
+    changed: Vec<Issue>,
+    mut order: Vec<IssueKey>,
+    most: usize,
+) -> bool {
+    if changed.len() >= most {
+        return false;
+    }
+    order.truncate(most);
+    cached.merge(changed);
+    cached.order_by(&order);
+    cached.issues.len() == order.len()
 }
 
 /// Every page, up to `most` issues.
@@ -289,6 +309,18 @@ mod tests {
         let first = |n| all_issues(&fake, &whole.board.id, None, n);
         assert_eq!(first(23).await.unwrap(), whole.issues[..23]);
         assert_eq!(first(usize::MAX).await.unwrap(), whole.issues);
+    }
+
+    /// Changes as many as the board holds at most may have been cut short,
+    /// the oldest left out: the board is read whole rather than trusted.
+    #[test]
+    fn changes_that_fill_the_cap_are_not_taken_for_the_board() {
+        let issue = |key: &str| Issue { key: IssueKey::parse(key), ..sample_issue() };
+        let cached =
+            BoardSnapshot { board: sample_board(), issues: vec![issue("A-1"), issue("A-2")] };
+        let order = vec![IssueKey::parse("A-1"), IssueKey::parse("A-2")];
+        assert!(merged(&mut cached.clone(), vec![issue("A-1")], order.clone(), 2));
+        assert!(!merged(&mut cached.clone(), vec![issue("A-2"), issue("A-1")], order, 2));
     }
 
     #[test]
