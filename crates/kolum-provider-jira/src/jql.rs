@@ -75,18 +75,32 @@ pub fn with_order(jql: String) -> String {
     }
 }
 
-/// The clause for an incremental sync. Minutes are JQL's finest grain, so
-/// this rounds down and may return an issue twice; the merge is by key.
-pub fn updated_since(t: OffsetDateTime) -> String {
-    let t = t.to_offset(time::UtcOffset::UTC);
-    let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]");
-    format!("updated >= \"{}\"", t.format(&format).unwrap_or_default())
+/// How far the incremental window reaches back beyond `since`: Jira
+/// counts it from when each page's request arrives, which a rate limit
+/// (two waits of up to 30 s, each try up to 30 s) and the pages before it
+/// delay. A page back later than this may have missed changes.
+pub const MARGIN: time::Duration = time::Duration::minutes(5);
+
+/// The clause for an incremental sync, relative: Jira reads a date in the
+/// time zone of the user's profile, and a relative one in none. In whole
+/// minutes, JQL's finest grain, rounded up, and the margin: an issue may
+/// come twice, the merge is by key.
+pub fn updated_since(since: OffsetDateTime, now: OffsetDateTime) -> String {
+    let seconds = (now - since).whole_seconds().max(0);
+    format!("updated >= \"-{}m\"", (seconds + 59) / 60 + MARGIN.whole_minutes())
 }
 
 /// The issues of a saved filter updated since then. By the filter's id:
 /// its own JQL may hold an `OR` or an `ORDER BY`, which a clause cannot follow.
-pub fn filter_since(id: &str, since: OffsetDateTime) -> String {
-    format!("filter = {id} AND {}", updated_since(since))
+pub fn filter_since(id: &str, since: OffsetDateTime, now: OffsetDateTime) -> String {
+    newest_first(format!("filter = {id} AND {}", updated_since(since, now)))
+}
+
+/// The order of what changed: as Jira's clock runs, the oldest leave the
+/// window, and they are on the pages read last. By key when two were
+/// updated at once, so that no page sees them in another order.
+fn newest_first(jql: String) -> String {
+    format!("{jql} ORDER BY updated DESC, key DESC")
 }
 
 /// What a board's web view shows of its filter.
@@ -101,8 +115,9 @@ pub struct Scope {
 
 /// The JQL of a page of board issues, as its web board shows them: its
 /// sub-filter, without the last column's issues resolved before the cutoff,
-/// then the incremental clause.
-pub fn board_issues(scope: &Scope, since: Option<OffsetDateTime>) -> Option<String> {
+/// then `changed`, the incremental clause, in its order.
+pub fn board_issues(scope: &Scope, changed: Option<String>) -> Option<String> {
+    let changes = changed.is_some();
     let sub = scope.sub_query.as_deref().map(str::trim).filter(|q| !q.is_empty());
     let sub = sub.map(|q| format!("({q})"));
     let ids: Vec<&str> = scope
@@ -122,9 +137,9 @@ pub fn board_issues(scope: &Scope, since: Option<OffsetDateTime>) -> Option<Stri
         .filter(|c| is_relative_date(c))
         // In whole days, as the web board counts them.
         .map(|c| format!("({elsewhere}resolved is EMPTY OR resolved >= startOfDay({c}))"));
-    let parts: Vec<String> =
-        sub.into_iter().chain(cutoff).chain(since.map(updated_since)).collect();
-    (!parts.is_empty()).then(|| parts.join(" AND "))
+    let parts: Vec<String> = sub.into_iter().chain(cutoff).chain(changed).collect();
+    let jql = (!parts.is_empty()).then(|| parts.join(" AND "))?;
+    Some(if changes { newest_first(jql) } else { jql })
 }
 
 /// `-1w`, `-12d`: what the cutoff holds, and nothing else goes into JQL.
@@ -208,10 +223,18 @@ mod tests {
         assert_eq!(filter(&nobody, &[]), "assignee is EMPTY ORDER BY updated DESC");
     }
 
+    /// Relative, as Jira reads no zone in a date but the profile's: the
+    /// minutes since, rounded up, and the margin.
     #[test]
-    fn the_incremental_clause_is_in_utc_minutes() {
+    fn the_incremental_clause_counts_the_minutes_since_whatever_the_zones() {
         let t = time::macros::datetime!(2026-09-01 11:07:59 +02:00);
-        assert_eq!(updated_since(t), "updated >= \"2026-09-01 09:07\"");
+        let after = |d: time::Duration| updated_since(t, t + d);
+        assert_eq!(after(time::Duration::seconds(59 * 60 + 30)), "updated >= \"-65m\"");
+        assert_eq!(after(time::Duration::minutes(60)), "updated >= \"-65m\"");
+        assert_eq!(after(time::Duration::ZERO), "updated >= \"-5m\"");
+        assert_eq!(after(time::Duration::minutes(-5)), "updated >= \"-5m\"", "a clock set back");
+        let elsewhere = t.to_offset(time::macros::offset!(-5));
+        assert_eq!(updated_since(elsewhere, t + time::Duration::minutes(3)), "updated >= \"-8m\"");
     }
 
     fn scope(sub: Option<&str>, cutoff: Option<&str>, done: &[&str]) -> Scope {
@@ -224,19 +247,24 @@ mod tests {
 
     #[test]
     fn the_board_query_is_its_sub_filter_and_the_incremental_clause() {
-        let t = time::macros::datetime!(2026-09-01 9:07 UTC);
+        let changed = Some("updated >= \"-15m\"".to_string());
         let sub = scope(Some("resolved >= -2w OR resolved is EMPTY"), None, &[]);
         assert_eq!(
             board_issues(&sub, None).as_deref(),
             Some("(resolved >= -2w OR resolved is EMPTY)")
         );
         assert_eq!(
-            board_issues(&sub, Some(t)).as_deref(),
-            Some("(resolved >= -2w OR resolved is EMPTY) AND updated >= \"2026-09-01 09:07\"")
+            board_issues(&sub, changed.clone()).as_deref(),
+            Some(
+                "(resolved >= -2w OR resolved is EMPTY) AND updated >= \"-15m\" \
+                 ORDER BY updated DESC, key DESC"
+            ),
+            "newest first: the oldest leave the window as Jira's clock runs, after the pages \
+             read; by key when two were updated at once, so that they keep their order"
         );
         assert_eq!(
-            board_issues(&scope(None, None, &[]), Some(t)).as_deref(),
-            Some("updated >= \"2026-09-01 09:07\"")
+            board_issues(&scope(None, None, &[]), changed).as_deref(),
+            Some("updated >= \"-15m\" ORDER BY updated DESC, key DESC")
         );
         let blank = scope(Some("  "), None, &[]);
         assert_eq!(board_issues(&blank, None), None, "a blank sub-filter is none");

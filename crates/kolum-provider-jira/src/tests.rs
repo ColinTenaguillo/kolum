@@ -827,7 +827,7 @@ async fn the_provider_reads_a_board_end_to_end() {
     let page = p.board_issues(&BoardId::new("42"), None, None).await.unwrap();
     assert_eq!(page.items.len(), 2);
     assert_eq!(page.next, None, "two of two");
-    let since = time::macros::datetime!(2026-09-01 9:00 UTC);
+    let since = time::OffsetDateTime::now_utc() - time::Duration::minutes(90);
     p.board_issues(&BoardId::new("42"), Some(since), None).await.unwrap();
 
     let seen = jira.seen.lock().unwrap().clone();
@@ -851,7 +851,9 @@ async fn the_provider_reads_a_board_end_to_end() {
         "Cloud sends a board's descriptions as wiki markup: the bulk read brings them: {issue_request}"
     );
     assert!(
-        seen.iter().any(|r| r.contains("%29+AND+updated+%3E%3D+%222026-09-01+09%3A00%22")),
+        seen.iter().any(|r| ["-95m", "-96m"].iter().any(|m| r.contains(&format!(
+            "%29+AND+updated+%3E%3D+%22{m}%22+ORDER+BY+updated+DESC%2C+key+DESC"
+        )))),
         "{seen:?}"
     );
     assert!(seen.iter().any(|r| r.contains("/sprint?state=active%2Cfuture")), "{seen:?}");
@@ -909,17 +911,23 @@ async fn a_starred_filter_opens_as_a_list_in_the_order_of_its_jql() {
 async fn a_filter_syncs_what_changed_and_its_order_apart() {
     let jira = fake_jira(None).await;
     let p = provider(&jira);
-    let since = time::macros::datetime!(2026-09-01 9:00 UTC);
-    p.board_issues(&filter(), Some(since), None).await.unwrap();
+    let since = time::OffsetDateTime::now_utc() - time::Duration::minutes(90);
+    let first = p.board_issues(&filter(), Some(since), None).await.unwrap();
+    p.board_issues(&filter(), Some(since), first.next).await.unwrap();
     let keys = p.board_keys(&filter()).await.unwrap();
     assert_eq!(keys, [IssueKey::parse("ACME-6")], "every page");
     let asked = searches(&jira);
+    let changed = |m: &str| {
+        format!(
+            "jql=filter+%3D+10012+AND+updated+%3E%3D+%22{m}%22+ORDER+BY+updated+DESC%2C+key+DESC&"
+        )
+    };
+    assert!(["-95m", "-96m"].iter().any(|m| asked[0].contains(&changed(m))), "{asked:?}");
+    let jql = |r: &str| r.split('&').find(|p| p.starts_with("jql=")).map(String::from);
+    assert_eq!(jql(&asked[0]), jql(&asked[1]), "the next page asks what the first did");
+    assert!(asked[1].contains("nextPageToken=CAEaAggD"), "Jira's own token: {asked:?}");
     assert!(
-        asked[0].contains("jql=filter+%3D+10012+AND+updated+%3E%3D+%222026-09-01+09%3A00%22&"),
-        "{asked:?}"
-    );
-    assert!(
-        asked[1].contains("ORDER+BY+priority+DESC&") && asked[1].contains("fields=key"),
+        asked[2].contains("ORDER+BY+priority+DESC&") && asked[2].contains("fields=key"),
         "{asked:?}"
     );
 }
@@ -935,6 +943,48 @@ async fn a_filter_opens_on_data_center_too() {
     let keys = p.board_keys(&filter()).await.unwrap();
     assert_eq!(keys.len(), 2);
     assert!(searches(&jira).iter().all(|r| r.starts_with("/rest/api/2/search?")));
+}
+
+/// The time a page of changes is counted to is the first page's, to the
+/// nanosecond, carried in the token beside Jira's own, which may hold a
+/// colon of its own.
+#[test]
+fn a_token_carries_the_time_its_pages_are_counted_to() {
+    let t = time::macros::datetime!(2026-09-01 9:07:01.900_000_001 UTC);
+    let (at, jira) = counted_to(Some(carrying(t, PageToken("CAEa:x".into()))));
+    assert_eq!((at, jira), (t, Some(PageToken("CAEa:x".into()))));
+    let before = time::OffsetDateTime::now_utc();
+    let (at, jira) = counted_to(None);
+    assert!(at >= before && jira.is_none(), "a first page: now");
+    let (at, jira) = counted_to(Some(PageToken("100".into())));
+    assert!(at >= before && jira == Some(PageToken("100".into())), "a token of no time");
+}
+
+/// Jira counts a relative date from when each page arrives: a page back
+/// past the margin may have missed what changed just after `since`, and
+/// says so.
+#[tokio::test]
+async fn changes_paged_past_the_margin_come_back_incomplete() {
+    let jira = fake_jira(None).await;
+    let p = provider(&jira);
+    let now = time::OffsetDateTime::now_utc();
+    let since = now - time::Duration::minutes(90);
+    let token = |ago| Some(carrying(now - time::Duration::minutes(ago), PageToken("CAEa".into())));
+    assert!(p.board_issues(&filter(), Some(since), token(1)).await.is_ok());
+    let late = p.board_issues(&filter(), Some(since), token(6)).await;
+    assert!(matches!(late, Err(DomainError::Incomplete(_))), "{late:?}");
+}
+
+/// A clock set back since the last sync tells nothing of what changed
+/// since: the whole board is read again.
+#[tokio::test]
+async fn a_sync_from_a_time_still_to_come_reads_everything() {
+    let jira = fake_jira(None).await;
+    let p = provider(&jira);
+    let since = time::OffsetDateTime::now_utc() + time::Duration::hours(1);
+    p.board_issues(&filter(), Some(since), None).await.unwrap();
+    let asked = searches(&jira);
+    assert!(asked[0].contains("jql=assignee+%3D+currentUser%28%29"), "{asked:?}");
 }
 
 /// A Jira that refuses its starred filters still lists its boards.

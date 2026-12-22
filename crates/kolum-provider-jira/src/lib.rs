@@ -278,6 +278,34 @@ impl JiraProvider {
             .unwrap_or_default()
     }
 
+    /// A page of the board's issues; with `changed`, those updated from
+    /// its first time to its second.
+    async fn board_page(
+        &self,
+        id: &BoardId,
+        changed: Option<(OffsetDateTime, OffsetDateTime)>,
+        token: Option<PageToken>,
+    ) -> Result<Page<Issue>> {
+        if let Some(filter) = map::filter_id(id) {
+            let jql = match changed {
+                Some((since, now)) => jql::filter_since(filter, since, now),
+                None => self.filter_jql(filter).await?,
+            };
+            return self.issue_page(&jql, PAGE, token).await;
+        }
+        let mut query = vec![
+            ("startAt", start_at(&token)),
+            ("maxResults", PAGE.to_string()),
+            ("fields", self.board_fields().await?),
+        ];
+        let scope = self.scope(id).await?;
+        let changed = changed.map(|(since, now)| jql::updated_since(since, now));
+        query.extend(jql::board_issues(&scope, changed).map(|jql| ("jql", jql)));
+        let page: OffsetPage =
+            self.client.get(&format!("{AGILE}/board/{id}/issue"), &query).await?;
+        Ok(Page { next: offset_page(&page), items: self.issues(&page.issues).await? })
+    }
+
     async fn agile_boards(&self) -> Result<Vec<BoardSummary>> {
         let mut out = vec![];
         loop {
@@ -379,6 +407,26 @@ fn offset_page<I>(page: &OffsetPage<I>) -> Option<PageToken> {
     (!page.issues.is_empty() && next < page.total).then(|| PageToken(next.to_string()))
 }
 
+/// The time a page of changes is counted to, and Jira's own token: the
+/// first page's time, carried in the tokens of the pages after it.
+fn counted_to(token: Option<PageToken>) -> (OffsetDateTime, Option<PageToken>) {
+    let carried = token.as_ref().and_then(|t| {
+        let (at, jira) = t.0.split_once(':')?;
+        let at = OffsetDateTime::from_unix_timestamp_nanos(at.parse().ok()?).ok()?;
+        Some((at, PageToken(jira.into())))
+    });
+    match carried {
+        Some((at, jira)) => (at, Some(jira)),
+        None => (OffsetDateTime::now_utc(), token),
+    }
+}
+
+/// Jira's token, carrying the time [`counted_to`] reads back, to the
+/// nanosecond: a second less may count one minute less.
+fn carrying(at: OffsetDateTime, next: PageToken) -> PageToken {
+    PageToken(format!("{}:{}", at.unix_timestamp_nanos(), next.0))
+}
+
 fn start_at(token: &Option<PageToken>) -> String {
     token.as_ref().map_or("0".into(), |t| t.0.clone())
 }
@@ -419,29 +467,29 @@ impl BoardSource for JiraProvider {
         Ok(page.values.into_iter().map(|s| Sprint { id: s.id.to_string(), name: s.name }).collect())
     }
 
+    /// What changed since `since` is counted to the time of the first page,
+    /// carried in the token: each page asks the same JQL, as Jira's cursor
+    /// is the query's. A `since` still to come, a clock set back, tells
+    /// nothing: the whole board is read.
     async fn board_issues(
         &self,
         id: &BoardId,
         since: Option<OffsetDateTime>,
         token: Option<PageToken>,
     ) -> Result<Page<Issue>> {
-        if let Some(filter) = map::filter_id(id) {
-            let jql = match since {
-                Some(since) => jql::filter_since(filter, since),
-                None => self.filter_jql(filter).await?,
-            };
-            return self.issue_page(&jql, PAGE, token).await;
+        let (at, token) = counted_to(token);
+        let since = since.filter(|since| *since <= at);
+        let mut page = self.board_page(id, since.map(|since| (since, at)), token).await?;
+        // Back, so Jira counted the window before now: past the margin, it
+        // may start after `since`.
+        if since.is_some() && OffsetDateTime::now_utc() - at > jql::MARGIN {
+            return Err(DomainError::Incomplete(format!(
+                "the changes took over {} minutes to page through",
+                jql::MARGIN.whole_minutes()
+            )));
         }
-        let mut query = vec![
-            ("startAt", start_at(&token)),
-            ("maxResults", PAGE.to_string()),
-            ("fields", self.board_fields().await?),
-        ];
-        let scope = self.scope(id).await?;
-        query.extend(jql::board_issues(&scope, since).map(|jql| ("jql", jql)));
-        let page: OffsetPage =
-            self.client.get(&format!("{AGILE}/board/{id}/issue"), &query).await?;
-        Ok(Page { next: offset_page(&page), items: self.issues(&page.issues).await? })
+        page.next = page.next.map(|next| carrying(at, next));
+        Ok(page)
     }
 
     /// Only the keys, a thousand to a page, in the board's scope.
